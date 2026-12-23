@@ -27,6 +27,19 @@ Macs.
 The other aim is that anyone can use it. Localise suggests models that suit your Mac, tells you how well each one will
 run before you download it, and keeps your chats on your Mac.
 
+## Get it
+
+Download **Localise-0.2.dmg** from [Releases](https://github.com/SleepyVL/localise/releases/latest). It works on both Intel and
+Apple silicon Macs with macOS 15 or later, and everything it needs is inside.
+
+1. Open the file and drag Localise onto the Applications folder.
+2. Open Localise from Applications. macOS says it could not check the app. Press **Done**.
+3. Open System Settings, then **Privacy & Security**. Scroll down to Security and press **Open Anyway** next to Localise.
+4. Confirm, with your password if it asks.
+
+You only do this once. macOS asks because the app is not signed with a paid Apple developer account. You can also
+[build it yourself](#building).
+
 ## First steps
 
 1. Open **Find models**. It suggests up to three models that suit your Mac, each for a kind of job, and says
@@ -111,9 +124,10 @@ The first build also builds the engine, which takes several minutes. After that 
 changes. It downloads [cmake](https://cmake.org) if you do not have it, and for Intel also MoltenVK and shaderc, and checks
 each one is the right file.
 
+`Tools/makedmg.sh` packs an app built with `--all-macs` as a disk image to share.
+
 The build makes one app for both Apple silicon and Intel. It is signed ad hoc, which is enough to run it on your
-own Macs. If you copy it to another Mac in a way that marks it as downloaded (AirDrop, a browser, a zip from the web), macOS
-will refuse to open it until you clear that mark: `xattr -dr com.apple.quarantine /Applications/Localise.app`.
+own Macs. If it reaches another Mac by AirDrop or a browser, the first opening goes as in "Get it".
 
 `--native` compiles for one processor type with optimising off. It is for trying a change, not for sharing, and
 it is never installed.
@@ -587,7 +601,7 @@ Sources/Views         the sidebar, the top bar, one file per page, the menu for 
                       and the colours and sizes (Theme)
 Sources/Views/Shared  the pieces every page is built from: rows, buttons, fields, notices
 Tests                 unit tests and the stub servers
-Tools                 the script that draws the app icon
+Tools                 the scripts that draw the app icon and pack the app as a download
 Engines               what the app needs to know about each engine, and the script that builds them
 llama.cpp             the source the engines are built from
 docs                  pictures for this page
