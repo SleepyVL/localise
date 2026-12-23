@@ -1,9 +1,31 @@
 # Localise
 
-Localise is a Mac app that runs AI models on your own Mac, so you can chat with them without sending
-your chats to anybody.
+Localise is a Mac app made to run large AI models at a good speed on Macs that were never meant for them, Intel ones
+included.
 
 ![A chat in Localise](docs/chat-dark.png)
+
+## Why it was made
+
+It started with a 2019 Intel MacBook Pro. It has 64 GB of memory, plenty for a 35B model, but its graphics card only has
+8 GB. Run the usual way, Qwen4 35B A3B wrote about 8 tokens a second (a token is roughly a short word). That is
+readable, but a long wait when a model thinks before it answers. New AI apps also often leave Intel Macs out altogether.
+
+Models like that one are split into many small parts called experts, and each word only needs a few of them. So Localise
+keeps the busiest experts on the graphics card while the processor works on the rest at the same time.
+
+| Qwen4 35B A3B on the same 2019 MacBook Pro | Tokens a second |
+| --- | --- |
+| The usual way | about 8 |
+| Localise, with "Experts shared" | about 20 to 30, depending on the text |
+
+It is the same model file both times. Nothing is cut out of the model to make it faster.
+
+"Experts shared" has only been proven with that model on that Mac so far, and its engine is **not in this repository
+yet**. The aim is to bring it to more models and more Macs.
+
+The other aim is that anyone can use it. Localise suggests models that suit your Mac, tells you how well each one will
+run before you download it, and keeps your chats on your Mac.
 
 ## First steps
 
