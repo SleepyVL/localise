@@ -80,7 +80,7 @@ struct PickerList: View
 
     private var hint: String
     {
-        let byHand = ModelPicking.opensSettings(settingsFirst: state.settings.settingsFirst, option: optionHeld)
+        let byHand = ModelPicking.opensSettings(settingsFirst: state.settings.settingsBeforeOpening, option: optionHeld)
         if optionHeld { return byHand ? "Return shows its settings." : "Return opens it at once." }
         return byHand ? "Return shows its settings. With Option it opens at once." : "Return opens the model. With Option, its settings first."
     }
@@ -217,7 +217,7 @@ struct PickerList: View
         {
             if !state.models.isEmpty
             {
-                Toggle("Choose settings first", isOn: $state.settings.settingsFirst)
+                Toggle("Choose settings first", isOn: $state.settings.settingsBeforeOpening)
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                     .font(Theme.label)
@@ -250,8 +250,7 @@ struct PickerList: View
     private func pick(_ id: String, option: Bool? = nil)
     {
         guard let model = state.models.first(where: { $0.id == id }) else { return }
-        let option = option ?? NSEvent.modifierFlags.contains(.option)
-        state.pick(model, byHand: ModelPicking.opensSettings(settingsFirst: state.settings.settingsFirst, option: option))
+        state.choose(model, option: option ?? NSEvent.modifierFlags.contains(.option), fromList: true)
     }
 }
 
@@ -518,7 +517,17 @@ struct PickerSettings: View
                     .buttonStyle(StandardButtonStyle())
                     .help("Put all of these settings back to automatic")
             }
-            Text("Kept for this model as you change them.").font(Theme.caption).foregroundStyle(Theme.tertiary)
+            if isLoaded { Text("Kept for this model as you change them.").font(Theme.caption).foregroundStyle(Theme.tertiary) }
+            else
+            {
+                Toggle("Show this before opening a model", isOn: $state.settings.settingsBeforeOpening)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .font(Theme.label)
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize()
+                    .help("What you choose here is kept for this model. Switched off, a model opens as soon as you pick it.")
+            }
             Spacer(minLength: 0)
             Button(isLoaded ? "Done" : "Cancel") { state.closePicker() }.buttonStyle(StandardButtonStyle())
             Button(isLoaded ? "Reopen" : "Open") { state.begin(model) }

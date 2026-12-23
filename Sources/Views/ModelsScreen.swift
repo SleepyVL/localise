@@ -183,8 +183,8 @@ private struct ModelRow: View
             {
                 Button("Open")
                 {
-                    state.begin(model)
                     state.screen = .chat
+                    state.choose(model)
                 }
                 .buttonStyle(StandardButtonStyle(large: true))
                 .disabled(opening)

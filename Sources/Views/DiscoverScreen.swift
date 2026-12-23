@@ -243,8 +243,8 @@ private struct PickCard: View
             let ready = state.loadedModel?.modelID == model.id
             Button(ready ? "Start chatting" : "Open and chat")
             {
-                if !ready { state.begin(model) }
                 state.screen = .chat
+                if !ready { state.choose(model) }
             }
             .buttonStyle(PrimaryButtonStyle(large: true))
             .help(ready ? "\(pick.name) is open" : "Open \(pick.name) and go to the chat")
@@ -621,8 +621,8 @@ struct FileRow: View
             {
                 Button("Open")
                 {
-                    if state.loadedModel?.modelID != model.id { state.begin(model) }
                     state.screen = .chat
+                    if state.loadedModel?.modelID != model.id { state.choose(model) }
                 }
                 .buttonStyle(StandardButtonStyle(small: true))
                 .help("Open it and go to the chat")

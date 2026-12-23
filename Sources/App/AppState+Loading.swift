@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Combine
 
 enum PickerPage: Equatable
@@ -60,6 +60,21 @@ extension AppState
         else if loadedModel?.modelID == model.id, !needsReload { closePicker() }
         else if loadingModel?.id == model.id { closePicker() } //Already on its way, starting again would lose progress
         else { begin(model) }
+    }
+
+    //Every button that opens a model for the first time. Option turns the setting round
+    func choose(_ model: LocalModel, option: Bool = NSEvent.modifierFlags.contains(.option), fromList: Bool = false)
+    {
+        guard model.canBeLoaded else { return }
+        let shows = ModelPicking.opensSettings(settingsFirst: settings.settingsBeforeOpening, option: option)
+        if shows, loadingModel?.id != model.id { picker = .settings(modelID: model.id, fromList: fromList) }
+        else { pick(model) }
+    }
+
+    func chooseSelectedModel()
+    {
+        guard let model = modelToLoad else { return openPicker() }
+        choose(model)
     }
 
     //Every load button and menu item comes through here

@@ -171,7 +171,7 @@ struct ModelMenu: View
             state.screen = .models
         default:
             guard let model = state.models.first(where: { $0.id == id }) else { return }
-            state.pick(model, byHand: ModelPicking.opensSettings(settingsFirst: state.settings.settingsFirst, option: NSEvent.modifierFlags.contains(.option)))
+            state.choose(model, fromList: true)
         }
     }
 }

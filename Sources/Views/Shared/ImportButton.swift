@@ -61,8 +61,8 @@ struct ImportNotice: View
                 Button("Open")
                 {
                     state.importedModel = nil
-                    state.begin(model)
                     state.screen = .chat
+                    state.choose(model)
                 }
                 .buttonStyle(StandardButtonStyle(small: true))
                 .help("Open it and go to the chat")

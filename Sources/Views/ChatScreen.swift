@@ -237,7 +237,7 @@ struct TranscriptEmpty: View
                     Hairline()
                     ForEach(ModelPicking.ordered(state.models.filter { $0.canBeLoaded }, by: .recent, uses: state.settings.modelUse, lastID: state.settings.lastModelID).prefix(3))
                     { model in
-                        StarterRow(symbol: "cube", title: state.name(of: model), detail: ModelMenu.about(model, state)) { state.begin(model) }.help(model.displayName)
+                        StarterRow(symbol: "cube", title: state.name(of: model), detail: ModelMenu.about(model, state)) { state.choose(model) }.help(model.displayName)
                     }
                     StarterRow(symbol: "ellipsis", title: "Show all models", detail: "Search them, or change how one opens") { state.openAllModels() }
                 }

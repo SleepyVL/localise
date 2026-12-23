@@ -287,9 +287,9 @@ struct ModelBar: View
         case .noneChosen:
             Button("Choose") { state.openPicker() }.buttonStyle(PrimaryButtonStyle()).help("Choose a model to open (Cmd L)")
         case .chosen:
-            Button("Open") { state.loadSelectedModel() }.buttonStyle(PrimaryButtonStyle()).help("Open this model (Cmd R)")
+            Button("Open") { state.chooseSelectedModel() }.buttonStyle(PrimaryButtonStyle()).help("Open this model (Cmd R opens it at once)")
         case .wouldNotFit:
-            Button("Open") { state.loadSelectedModel() }.buttonStyle(StandardButtonStyle()).help("Shows what will not fit first")
+            Button("Open") { state.chooseSelectedModel() }.buttonStyle(StandardButtonStyle()).help("Shows what will not fit first")
         case .blocked:
             EmptyView()
         case .loading:

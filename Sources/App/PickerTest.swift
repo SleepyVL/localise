@@ -87,7 +87,7 @@ enum PickerTest
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try? FileManager.default.copyItem(at: first.url, to: folder.appendingPathComponent("\(name)-Q4_K_M.gguf"))
         }
-        (state.settings.perModel, state.settings.modelUse, state.settings.lastModelID, state.settings.settingsFirst) = ([:], [:], nil, false)
+        (state.settings.perModel, state.settings.modelUse, state.settings.lastModelID, state.settings.settingsBeforeOpening) = ([:], [:], nil, false)
         await state.rescanModels().value
         _ = await SelfTest.wait(20) { state.engineCapabilities != .unknown && state.otherEngineHelp.count == state.enginePool.companions(of: main).count }
         guard let other = state.models.first(where: { $0.fileName.hasPrefix("Other") }) else { return check(false, "the copies are in the list") }
@@ -259,7 +259,7 @@ enum PickerTest
         escape()
         _ = await SelfTest.wait(2) { panel == nil }
 
-        state.settings.settingsFirst = true
+        state.settings.settingsBeforeOpening = true
         await openList()
         enter()
         check(await SelfTest.wait(2) { if case .settings = state.picker { return true } else { return false } }, "with the switch on, Return opens the settings")
@@ -267,7 +267,22 @@ enum PickerTest
         await openList()
         enter(.option)
         check(await loaded("Other"), "and Option loads at once")
-        state.settings.settingsFirst = false
+        await closeModel()
+        state.choose(first, option: false)
+        check(await SelfTest.wait(2) { state.picker == .settings(modelID: stubID, fromList: false) && panel != nil } && !state.isLoading, "an Open button shows the settings first")
+        await pause(0.4)
+        if let panel { WindowTest.shot(panel, "loading-3-before-opening") }
+        escape()
+        await pause(0.3)
+        check(panel == nil && state.loadedModel == nil && !state.isLoading, "and closing them opens nothing")
+        state.choose(first, option: false)
+        _ = await SelfTest.wait(2) { panel != nil }
+        await pause(0.2)
+        enter(.command)
+        check(await loaded("Stub"), "Open there opens it")
+        state.choose(other, option: true)
+        check(await loaded("Other"), "Option on an Open button opens it at once")
+        state.settings.settingsBeforeOpening = false
 
         WindowTest.press("e", in: window)
         check(await SelfTest.wait(5) { state.loadedModel == nil }, "Cmd-E closes it, though the menu was last drawn for another state")

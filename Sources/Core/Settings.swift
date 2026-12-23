@@ -75,7 +75,7 @@ struct AppSettings: Codable, Equatable
     var layoutFormat = AppSettings.LAYOUT_FORMAT
     var modelUse: [String: ModelUse] = [:]
     var modelOrder = ModelOrder.recent
-    var settingsFirst = false
+    var settingsBeforeOpening = true
     var contextFormat = AppSettings.CONTEXT_FORMAT
 
     static let LAYOUT_FORMAT = 2
@@ -128,7 +128,7 @@ struct AppSettings: Codable, Equatable
         showFigures = try container.decodeIfPresent(Bool.self, forKey: .showFigures) ?? !named
         modelUse = (try? container.decodeIfPresent([String: ModelUse].self, forKey: .modelUse)) ?? [:]
         modelOrder = (try? container.decodeIfPresent(ModelOrder.self, forKey: .modelOrder)) ?? defaults.modelOrder
-        settingsFirst = (try? container.decodeIfPresent(Bool.self, forKey: .settingsFirst)) ?? defaults.settingsFirst
+        settingsBeforeOpening = (try? container.decodeIfPresent(Bool.self, forKey: .settingsBeforeOpening)) ?? defaults.settingsBeforeOpening
     }
 
     static var loadProblem: String?

@@ -156,14 +156,14 @@ func runLoadingTests()
         var settings = AppSettings()
         settings.modelUse["a/b/c.gguf"] = use(1234.5, seconds: 12.25, way: "metal")
         settings.modelOrder = .size
-        settings.settingsFirst = true
+        settings.settingsBeforeOpening = false
         settings.save(to: file)
         expectEqual(AppSettings.load(from: file), settings)
-        try Data(#"{"systemPrompt": "Be brief", "modelOrder": "colour", "modelUse": 7, "settingsFirst": "yes"}"#.utf8).write(to: file)
+        try Data(#"{"systemPrompt": "Be brief", "modelOrder": "colour", "modelUse": 7, "settingsFirst": false, "settingsBeforeOpening": "yes"}"#.utf8).write(to: file)
         let read = AppSettings.load(from: file)
         expectEqual(read.systemPrompt, "Be brief")
         expectEqual(read.modelOrder, .recent)
-        expect(read.modelUse.isEmpty && !read.settingsFirst)
+        expect(read.modelUse.isEmpty && read.settingsBeforeOpening)
     }
 
     test("Settings: back to Automatic leaves the sampling alone")

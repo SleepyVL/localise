@@ -29,7 +29,7 @@ run before you download it, and keeps your chats on your Mac.
 
 ## Get it
 
-Download **Localise-0.2.dmg** from [Releases](https://github.com/SleepyVL/localise/releases/latest). It works on both Intel and
+Download the `.dmg` file from [Releases](https://github.com/SleepyVL/localise/releases/latest). It works on both Intel and
 Apple silicon Macs with macOS 15 or later, and everything it needs is inside.
 
 1. Open the file and drag Localise onto the Applications folder.
@@ -310,7 +310,7 @@ other devices. A link or a page you open from a chat opens in your browser, whic
 | Cmd-L | Choose a model: arrows and Return, or type to search them all |
 | Opt-Cmd-L | Settings for the model in the bar |
 | Opt-Cmd-P | Choose a preset for this chat |
-| Cmd-R | Open the model used last, or open it again when its settings have changed |
+| Cmd-R | Open the model used last at once, or open it again when its settings have changed |
 | Cmd-E | Close the model, or cancel opening one |
 | Cmd-. | Stop the reply being written |
 | Cmd-W | Close the window, which quits the app |
@@ -368,6 +368,9 @@ the menu, by closing the window, or with `kill`. If the app is killed outright, 
 servers end with it, and the engine it left behind is stopped the next time the app opens.
 
 ## Memory: what fits and what does not
+
+Picking a model shows its settings first, so you can change them before pressing Open. Hold Option to skip that once, or
+switch it off there.
 
 Before it opens a model Localise reads the start of the model's file and works out the memory it needs: the
 file itself, what it remembers of the chat, and working memory. It compares that with what this Mac can give:
