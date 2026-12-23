@@ -15,6 +15,7 @@
 #include "ggml.h"
 #include "common.h"
 #include "tiled/tiled.h"
+#include "moe-disk.h"
 
 #if defined(_MSC_VER) || defined(__MINGW32__)
 #include <malloc.h> // using malloc.h with MSC/MINGW
@@ -1879,6 +1880,8 @@ static void ggml_compute_forward_mul_mat_id(
 #endif
     }
 
+    struct ggml_moe_disk_tensor * on_disk = ggml_moe_disk_find(src0->data);
+
     if (ith == 0) {
         // initialize matrix_row_counts
         memset(matrix_row_counts, 0, n_as*sizeof(int64_t));
@@ -1899,6 +1902,10 @@ static void ggml_compute_forward_mul_mat_id(
                 matrix_row_counts[i02] += 1;
             }
         }
+
+        if (on_disk) {
+            ggml_moe_disk_want(on_disk, matrix_row_counts, ids->ne[1]);
+        }
     }
 
     // reset current_chunk
@@ -1909,11 +1916,20 @@ static void ggml_compute_forward_mul_mat_id(
 
     ggml_barrier(params->threadpool);
 
-    for (int cur_a = 0; cur_a < n_as; ++cur_a) {
+    for (int i_as = 0; i_as < n_as; ++i_as) {
+        const int cur_a = on_disk ? ggml_moe_disk_turn(on_disk, i_as) : i_as;
+        if (cur_a < 0) {
+            break;
+        }
+
         const int64_t cne1 = matrix_row_counts[cur_a];
 
         if (cne1 == 0) {
             continue;
+        }
+
+        if (on_disk) {
+            ggml_moe_disk_wait(on_disk, cur_a, ith == 0);
         }
 
         // tiled takes over if profitable for this expert (see tiled.h)

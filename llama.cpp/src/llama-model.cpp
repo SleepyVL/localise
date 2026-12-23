@@ -24,6 +24,7 @@
 
 #include "ggml.h"
 #include "ggml-cpp.h"
+#include "ggml-cpu.h"
 
 #include <algorithm>
 #include <cassert>
@@ -1485,6 +1486,9 @@ struct llama_model::impl {
     llama_mmaps mappings;
     std::vector<std::string> mapping_paths;
 
+    //The experts that are read from those files, let go of before the files are
+    std::unique_ptr<ggml_moe_disk, decltype(&ggml_moe_disk_free)> moe_disk{nullptr, ggml_moe_disk_free};
+
     // objects representing data potentially being locked in memory
     llama_mlocks mlock_bufs;
     llama_mlocks mlock_mmaps;
@@ -2180,6 +2184,23 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         }
     }
 
+    if (ml.lazy.experts) {
+        pimpl->moe_disk.reset(ggml_moe_disk_new(params.moe_disk_size));
+        int n_added = 0;
+        for (int il = 0; il < (int) layers.size(); il++) {
+            for (ggml_tensor * t : { layers[il].ffn_up_exps, layers[il].ffn_gate_exps, layers[il].ffn_gate_up_exps, layers[il].ffn_down_exps }) {
+                const auto * weight = t && ml.lazy.has(t) ? ml.get_weight(ggml_get_name(t)) : nullptr;
+                if (weight && ggml_moe_disk_add(pimpl->moe_disk.get(), il, t, ml.files.at(weight->idx)->path(), weight->offs)) {
+                    n_added++;
+                }
+            }
+        }
+        if (n_added == 0) {
+            pimpl->moe_disk.reset();
+        }
+        LLAMA_LOG_INFO("%s: %d expert tensors are read from the file as needed, keeping %zu MiB in memory\n", __func__, n_added, params.moe_disk_size/1024/1024);
+    }
+
     if (use_mmap_buffer) {
         for (size_t idx = 0; idx < ml.mappings.size(); idx++) {
             pimpl->mapping_paths.emplace_back(ml.files.at(idx)->path());
@@ -2624,6 +2645,10 @@ size_t llama_model::n_devices() const {
 
 const float * llama_model::tensor_split() const {
     return params.tensor_split;
+}
+
+bool llama_model::experts_on_disk() const {
+    return params.moe_disk_size > 0;
 }
 
 uint32_t llama_model::n_gpu_layers() const {
@@ -3723,6 +3748,7 @@ llama_model_params llama_model_default_params() {
         /*.progress_callback           =*/ nullptr,
         /*.progress_callback_user_data =*/ nullptr,
         /*.kv_overrides                =*/ nullptr,
+        /*.moe_disk_size               =*/ 0,
         /*.vocab_only                  =*/ false,
         /*.check_tensors               =*/ false,
         /*.use_extra_bufts             =*/ true,

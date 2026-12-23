@@ -388,7 +388,8 @@ llama_context::llama_context(
         }
     }
 
-    cparams.op_offload     = params.op_offload;
+    //Handing whole layers of experts to the graphics chip would read all of them into its memory
+    cparams.op_offload     = params.op_offload && !model.experts_on_disk();
     cparams.kv_unified     = params.kv_unified;
     cparams.kv_quantized   = ggml_is_quantized(params.type_k) || ggml_is_quantized(params.type_v);
 

@@ -140,6 +140,27 @@ extern "C" {
 
     GGML_BACKEND_API ggml_backend_reg_t ggml_backend_cpu_reg(void);
 
+    //Experts read from the model's file just before they are needed (see moe-disk.cpp)
+    typedef struct ggml_moe_disk * ggml_moe_disk_t;
+
+    struct ggml_moe_disk_stats
+    {
+        uint64_t picked; //Experts asked for
+        uint64_t missed; //Of those, the ones that were not being kept
+        uint64_t lost;   //Pieces that macOS had taken back
+        uint64_t bytes;  //Read from the file
+        size_t   held;
+        size_t   budget;
+    };
+
+    //budget is how many bytes of experts to keep in memory
+    GGML_BACKEND_API ggml_moe_disk_t ggml_moe_disk_new(size_t budget);
+    GGML_BACKEND_API void ggml_moe_disk_free(ggml_moe_disk_t disk);
+
+    //The tensor's data must be a read-only mapping of the file from offset on
+    GGML_BACKEND_API bool ggml_moe_disk_add(ggml_moe_disk_t disk, int layer, const struct ggml_tensor * tensor, const char * path, size_t offset);
+    GGML_BACKEND_API void ggml_moe_disk_get_stats(ggml_moe_disk_t disk, struct ggml_moe_disk_stats * stats);
+
     GGML_BACKEND_API void ggml_cpu_fp32_to_fp32(const float *,       float *, int64_t);
     GGML_BACKEND_API void ggml_cpu_fp32_to_i32 (const float *,     int32_t *, int64_t);
     GGML_BACKEND_API void ggml_cpu_fp32_to_fp16(const float *, ggml_fp16_t *, int64_t);

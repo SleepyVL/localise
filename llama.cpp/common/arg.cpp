@@ -2782,6 +2782,17 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_MOE_CACHE_CPU_SHARE"));
     add_opt(common_arg(
+        {"--moe-disk-mib"}, "N",
+        "memory in MiB for experts that stay in the model's file: the ones a token needs are read just before they are used "
+        "and the longest unused are let go of. nothing is written to the disk (default: 0, disabled)",
+        [](common_params & params, int value) {
+            if (value < 0) {
+                throw std::invalid_argument("invalid value");
+            }
+            params.moe_disk_size = (size_t) value*1024*1024;
+        }
+    ).set_env("LLAMA_ARG_MOE_DISK_MIB"));
+    add_opt(common_arg(
         {"--moe-tier-mib"}, "N",
         "card memory in MiB for the tiered expert block: each expert layer is one op that computes the experts in this tier on the card "
         "and the others on the processor at the same time. use with --cpu-moe and --load-mode none (default: 0, disabled)",

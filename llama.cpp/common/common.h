@@ -626,6 +626,7 @@ struct common_params {
 
     size_t moe_cache_size      = 0;     // GPU cache size in bytes for the MoE experts kept in the CPU, split among the GPUs like the layers
     float  moe_cache_cpu_share = 0.0f;  // share of the MoE cache misses computed on the CPU instead of uploaded
+    size_t  moe_disk_size      = 0;     //Memory in bytes for experts that are read from the file as needed, 0 to load them all
     size_t  moe_tier_size      = 0;     //Card memory in bytes for the tiered expert block, 0 for off
     int32_t moe_tier_threads   = 4;     //Processor threads for the experts that are not in the tier
 

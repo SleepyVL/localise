@@ -1036,6 +1036,9 @@ struct llama_model {
     const float * tensor_split() const;
 
     uint32_t n_gpu_layers() const;
+
+    //Whether experts are read from the model's file as needed
+    bool experts_on_disk() const;
     llama_split_mode split_mode() const;
     llama_load_mode  load_mode()  const;
     bool no_alloc() const;
