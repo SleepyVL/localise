@@ -1,0 +1,87 @@
+{
+  "id": "macos-x86_64-metal-tier",
+  "name": "Metal with an expert tier",
+  "onlyForLayouts": true,
+  "warmUp": true,
+  "arch": "x86_64",
+  "backend": "metal",
+  "llamaCppVersion": "b13368",
+  "llamaCppRelease": "v1.2.0",
+  "server": "bin/llama-server",
+  "env": {
+    "LLAMA_MOE_TIER_WARM": "${DATA_DIR}/tier",
+    "GGML_OP_OFFLOAD_MIN_BATCH": "100000"
+  },
+  "defaultArgs": [
+    "--flash-attn",
+    "off",
+    "--cache-ram",
+    "0"
+  ],
+  "flashAttention": "off",
+  "moe": {
+    "expertsOnCard": false,
+    "maxThreads": "physical cores"
+  },
+  "gpu": {
+    "vramMB": 8176,
+    "safeBudgetMB": 7150,
+    "device": "MTL0",
+    "name": "AMD Radeon Pro 5500M"
+  },
+  "architectures": {
+    "qwen4exp": {
+      "kvBytesPerContextToken": 28160,
+      "contextFixedMB": 70,
+      "computeMBByContext": {
+        "8192": 118,
+        "16384": 118,
+        "32768": 118,
+        "65536": 131,
+        "102400": 158,
+        "131072": 195
+      },
+      "measuredOn": "Qwen4-35B-A3B UD-Q4_K_M at contexts from 8,192 to 131,072, drafting on, engine build 142, 23 December 2026",
+      "draft": {
+        "type": "draft-mtp",
+        "args": [
+          "--spec-type",
+          "draft-mtp",
+          "--spec-draft-n-vocab",
+          "100000"
+        ],
+        "requiresMetadata": "qwen4exp.nextn_predict_layers",
+        "nMax": 3,
+        "cardMemoryMB": 65
+      }
+    }
+  },
+  "expertArchitectures": {
+    "proven": [
+      "qwen4exp"
+    ],
+    "experimental": ["qwen35moe", "qwen3moe", "qwen3next", "qwen2moe", "glm4moe", "hunyuan-moe", "minimax-m2", "olmoe", "llama"]
+  },
+  "pictures": {
+    "normalTokens": 384,
+    "fullTokens": 1024,
+    "onCard": false,
+    "workingMB": 1162,
+    "measuredOn": "Qwen4-35B-A3B mmproj-BF16 on the processor, flash attention off, --image-max-tokens 1024, 22 December 2026. 210 MB at 384 tokens and 537 at 640. On the 2019 MacBook Pro the first word came after 16 s at 384, 26 s at 640 and 50 s at 1,030."
+  },
+  "reasoning": {
+    "offRequestBody": {
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      }
+    },
+    "budgetRequestKey": "reasoning_budget_tokens",
+    "budgetMessageKey": "reasoning_budget_message",
+    "offArgs": [
+      "--reasoning",
+      "off"
+    ],
+    "budgetArg": "--reasoning-budget"
+  },
+  "notes": "Only runs the tiered layering of the engine macos-x86_64-vulkan, for a mixture-of-experts model on the 2019 16-inch MacBook Pro (AMD Radeon Pro 5500M, 8 GB). It is never the Mac's main engine. The layering's own arguments and environment are in that engine's engine.json. Flash attention must stay off: the engine turns on its own for the layers that can use it. NOTES.md says how the memory figures were measured. The programs are not in the repository: update.sh copies them in from a build and SOURCE.txt says which build it was."
+}

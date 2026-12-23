@@ -1,0 +1,168 @@
+{
+  "id": "macos-x86_64-vulkan",
+  "arch": "x86_64",
+  "backend": "vulkan",
+  "llamaCppVersion": "b13368",
+  "llamaCppRelease": "v1.2.0",
+  "patches": [
+    "patches/top-k-mask-cpu-fallback.patch"
+  ],
+  "server": "bin/llama-server",
+  "bench": "bin/llama-bench",
+  "env": {
+    "GGML_VK_VISIBLE_DEVICES": "0",
+    "MVK_CONFIG_LOG_LEVEL": "1",
+    "GGML_VK_DISABLE_TOP_K_MASK": "1"
+  },
+  "defaultArgs": [
+    "--flash-attn",
+    "off",
+    "--cache-ram",
+    "0"
+  ],
+  "cpuOnlyArgs": [
+    "--device",
+    "none",
+    "--gpu-layers",
+    "0"
+  ],
+  "moeArgs": [
+    "--cpu-moe"
+  ],
+  "moe": {
+    "expertsOnCard": false,
+    "maxThreads": "physical cores"
+  },
+  "gpu": {
+    "vramMB": 8176,
+    "safeBudgetMB": 7150,
+    "device": "Vulkan0",
+    "name": "AMD Radeon Pro 5500M"
+  },
+  "architectures": {
+    "qwen4exp": {
+      "kvBytesPerContextToken": 25600,
+      "contextFixedMB": 63,
+      "computeMBByContext": {
+        "8192": 355,
+        "16384": 733,
+        "32768": 1291,
+        "65536": 2413,
+        "73728": 2835
+      },
+      "maxContextExpertsInMemory": 65536,
+      "measuredOn": "Qwen4-35B-A3B UD-Q4_K_M, --gpu-layers 99 --cpu-moe, flash attention off, one slot",
+      "preferredLayout": "cpuOnly",
+      "draft": {
+        "type": "draft-mtp",
+        "args": [
+          "--spec-type",
+          "draft-mtp"
+        ],
+        "requiresMetadata": "qwen4exp.nextn_predict_layers",
+        "nMax": 3,
+        "cardMemoryMB": 45
+      },
+      "moeCacheMB": 0,
+      "drafters": [],
+      "defaultLayout": "processor-draft",
+      "layouts": [
+        {
+          "id": "processor-draft",
+          "name": "Processor",
+          "summary": "The whole model runs on the processor, and its own drafting block guesses ahead when the file has one.",
+          "args": [
+            "--device",
+            "none",
+            "--gpu-layers",
+            "0"
+          ],
+          "strategy": "processor",
+          "measured": "9 to 11 tokens a second on this Mac"
+        },
+        {
+          "id": "card-shared",
+          "name": "Card shared",
+          "summary": "Every layer runs on the graphics card and the expert weights stay in normal memory.",
+          "args": [
+            "--gpu-layers",
+            "99",
+            "--cpu-moe"
+          ],
+          "strategy": "expertsInMemory",
+          "measured": "4.5 to 7.5 tokens a second on this Mac, and it can pause for seconds"
+        },
+        {
+          "id": "tiered",
+          "name": "Experts shared",
+          "summary": "Every layer runs on the graphics card with the most used experts kept in its memory, while the processor works out the other experts at the same time.",
+          "engine": "macos-x86_64-metal-tier",
+          "args": [
+            "--device",
+            "MTL0",
+            "-ngl",
+            "99",
+            "--cpu-moe",
+            "--no-repack",
+            "--load-mode",
+            "none",
+            "-fa",
+            "off",
+            "--moe-tier-mib",
+            "${TIER_MB}"
+          ],
+          "strategy": "tiered",
+          "measured": "24 to 26 tokens a second on prose and 29 to 30 on code on this Mac",
+          "experimental": true
+        }
+      ]
+    }
+  },
+  "expertModels": {
+    "layouts": [
+      {
+        "id": "tiered",
+        "name": "Experts shared",
+        "summary": "Every layer runs on the graphics card with the most used experts kept in its memory, while the processor works out the other experts at the same time.",
+        "engine": "macos-x86_64-metal-tier",
+        "args": [
+          "--device",
+          "MTL0",
+          "-ngl",
+          "99",
+          "--cpu-moe",
+          "--no-repack",
+          "--load-mode",
+          "none",
+          "-fa",
+          "off",
+          "--moe-tier-mib",
+          "${TIER_MB}"
+        ],
+        "strategy": "tiered",
+        "experimental": true
+      }
+    ]
+  },
+  "pictures": {
+    "normalTokens": 384,
+    "fullTokens": 1024,
+    "workingMB": 1162,
+    "measuredOn": "Qwen4-35B-A3B mmproj-BF16 on the processor, flash attention off, --image-max-tokens 1024, 22 December 2026"
+  },
+  "reasoning": {
+    "offRequestBody": {
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      }
+    },
+    "budgetRequestKey": "reasoning_budget_tokens",
+    "budgetMessageKey": "reasoning_budget_message",
+    "offArgs": [
+      "--reasoning",
+      "off"
+    ],
+    "budgetArg": "--reasoning-budget"
+  },
+  "notes": "Built for the 2019 16-inch MacBook Pro (AMD Radeon Pro 5500M, 8 GB). MoltenVK is linked directly, so no Vulkan loader or ICD file is needed and env needs no ${ENGINE_DIR}. GGML_VK_VISIBLE_DEVICES=0 keeps the Intel UHD 630 out of it. Flash attention must stay off: on this card it gives the same text but generation is two to three times slower. --cache-ram 0 removes a pause of about 8 ms per cached token before each new conversation. For processor only, pass cpuOnlyArgs: --gpu-layers 0 on its own still routes work through the card and is slower. Before offloading every layer, check that model file + KV cache + compute buffer stays under gpu.safeBudgetMB (formula in NOTES.md); once the card is full, generation falls to under 1 token a second without any error. If it does not fit, leave --gpu-layers out so the server's own --fit picks a layer count, or use cpuOnlyArgs. This build carries patches/top-k-mask-cpu-fallback.patch: with GGML_VK_DISABLE_TOP_K_MASK set, models that use the top_k_mask operation (Qwen4-35B-A3B) run on the card instead of aborting. A mixture-of-experts model too big for the card runs fastest on the processor alone with its own drafting block: architectures.<arch>.preferredLayout says so and draft gives the arguments, used only when the model file has the block. If the user puts such a model on the card anyway, pass --gpu-layers 99 with moeArgs. architectures.<arch>.layouts lists the ways the user can choose between (the app passes a layout's args as written, fills ${TIER_MB} with the card memory its plan leaves for the expert tier, lays env over the engine's own, and works out memory by strategy: processor, expertsInMemory or tiered); defaultLayout is the one Automatic means, and preferredLayout is still read by an app that does not know layouts. The tiered layering runs on another engine, macos-x86_64-metal-tier, and is only offered when that one is installed too. Either way leave threads at the default, one per physical core. See NOTES.md for measurements."
+}

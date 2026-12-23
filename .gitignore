@@ -1,0 +1,12 @@
+#Build output
+build/
+
+#Engine binaries are built separately and are too big for the repo
+Engines/*/bin/
+Engines/*/lib/
+
+#macOS
+.DS_Store
+
+#Drawn by the build
+Resources/AppIcon.icns
