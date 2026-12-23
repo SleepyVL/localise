@@ -24,6 +24,10 @@ It is the same model file both times. Nothing is cut out of the model to make it
 "Experts shared" has only been proven with that model on that Mac so far. The aim is to bring it to more models and more
 Macs.
 
+On Macs with Apple silicon it can also run a model like that when it is bigger than the Mac's memory. It keeps the busiest
+experts in memory and reads the others from the SSD as they are needed. A MacBook Air M4 with 16 GB of memory writes about
+10 tokens a second with Qwen4 35B A3B, a 35 GB model.
+
 The other aim is that anyone can use it. Localise suggests models that suit your Mac, tells you how well each one will
 run before you download it, and keeps your chats on your Mac.
 
@@ -89,13 +93,14 @@ macOS 15 or later. What you can run depends mostly on memory: the app works out 
 | --- | --- |
 | 16-inch MacBook Pro 2019, Radeon Pro 5500M 8 GB, 64 GB of memory | **Tested**, with small models and Qwen4 35B A3B |
 | M5 Pro, 24 GB of memory | **Tested**, with small models |
-| Other Apple silicon Macs | Should work like the M5 Pro. Not tried. |
+| MacBook Air M4, 16 GB of memory | **Tested**, with Qwen4 35B A3B read from the SSD |
+| Other Apple silicon Macs | Should work like these two. Not tried. |
 | Other Intel Macs with an AMD card | Should work, more slowly on smaller cards. Not tried. |
 | Intel Macs without a separate graphics card | Not tried, and likely to be slow. |
 
 The engine that runs the models is built into the app, so there is nothing else to install. It is
-[llama.cpp](https://github.com/ggml-org/llama.cpp), changed to add "Experts shared", and its source is in the `llama.cpp`
-folder here.
+[llama.cpp](https://github.com/ggml-org/llama.cpp), changed to add "Experts shared" and reading experts from the SSD, and
+its source is in the `llama.cpp` folder here.
 
 ## Which models it runs
 
@@ -106,6 +111,21 @@ It does not run MLX or safetensors files, or models that make pictures or speech
 
 "Experts shared" is a faster way to run a big mixture-of-experts model on the 2019 MacBook Pro. It is proven with Qwen4
 35B A3B only. To use it, pick it under **How it runs**, in the Advanced part of Chat settings.
+
+### Models bigger than the memory
+
+On a Mac with Apple silicon, a mixture-of-experts model that does not fit in memory is run from the SSD by itself, and its
+settings say so before you open it. This has been tried with Qwen4 35B A3B only.
+
+- **It is easy on the SSD.** SSDs wear from being written to, and the model's file is only read. In the tests on the
+  MacBook Air, everything the whole Mac wrote during a run came to about 5 to 100 MB, and nothing was swapped to the SSD
+  unless another program was made to take nearly all the memory.
+- **It gives memory back.** When other apps need the memory it keeps fewer experts, and replies get slower until there is
+  room again.
+- **The answers do not change.** In the tests they were the same, letter for letter, as from the engine run the ordinary way on the
+  processor.
+- **Long messages are slow to read**, at about 60 tokens a second, so a text of 1,500 words takes about 40 seconds.
+- A Mac with 8 GB of memory is too small for a 35B model this way.
 
 ## Building
 

@@ -66,6 +66,7 @@ enum Snapshot
         Theme.stillOverride = true //Moving parts would look different on every run
         await takeSample(folder: folder)
         await takeLayerings(folder: folder)
+        await takeFromDisk(folder: folder)
         await takeVision(folder: folder)
         await takeFirstRun(folder: folder)
         await takePages(folder: folder)
@@ -335,6 +336,40 @@ enum Snapshot
             size = FULL
         }
         state.loadState = .unloaded
+        state.shutDown()
+        window.orderOut(nil)
+    }
+
+    //A model bigger than the memory of a 16 GB Mac with Apple silicon
+    static func takeFromDisk(folder: URL) async
+    {
+        let home = workFolder.appendingPathComponent("from-disk", isDirectory: true)
+        SnapshotFixture.buildLayered(home: home)
+        use(home: home)
+
+        let state = AppState()
+        var engine = SnapshotFixture.engine
+        (engine.manifest.id, engine.manifest.backend, engine.manifest.gpu) = ("macos-arm64-metal", "metal", nil)
+        (state.settings.showInspector, state.settings.showAdvanced) = (true, true)
+        state.ramBytes = 16 * MemoryBudget.GIGABYTE
+        state.memorySpeed = MemorySpeed(chip: "Apple M4")
+        state.engines = [engine]
+        state.engine = engine
+        state.engineCapabilities = EngineCapabilities.parse(help: "--moe-disk-mib N  keep\n--threads N  threads\n")
+        state.selectedModelID = state.models.first?.id
+        guard let model = state.selectedModel, let estimate = state.estimate(for: model), estimate.strategy == .fromDisk else
+        {
+            print("SKIP  from the SSD: only a Mac with Apple silicon plans this")
+            return
+        }
+
+        let (window, host) = makeWindow(state)
+        await save(host, folder, "disk-chat")
+        await savePicker(state, .settings(modelID: model.id, fromList: false), folder, "disk-settings", window)
+        size = SMALLEST
+        await savePicker(state, .settings(modelID: model.id, fromList: false), folder, "disk-settings-smallest", window)
+        size = FULL
+        await savePicker(state, .list, folder, "disk-picker", window)
         state.shutDown()
         window.orderOut(nil)
     }
