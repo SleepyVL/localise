@@ -35,7 +35,7 @@ extension LoadEstimate
     }
 
     //A layering splits the model on purpose, so it is not a half fit
-    var fitsByDesign: Bool { verdict != .tooBig && (layering != nil || strategy == .processorPreferred) }
+    var fitsByDesign: Bool { verdict != .tooBig && (layering != nil || strategy == .processorPreferred || strategy == .fromDisk) }
 
     //An expert tier fills the card on purpose
     var fillsCard: Bool { strategy == .tiered && verdict != .tooBig }

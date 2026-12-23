@@ -176,7 +176,13 @@ extension AppState
     //nil when the engine's own arguments decide
     func plannedThreads(for model: LocalModel) -> Int?
     {
-        plannedEngine(for: model).flatMap { EngineTuning.threads(user: settings.threads, engine: $0, capped: $0.capsThreads(for: model.info)) }
+        plannedEngine(for: model).flatMap { threads(engine: $0, model: model, estimate: estimate(for: model)) }
+    }
+
+    private func threads(engine: Engine, model: LocalModel, estimate: LoadEstimate?) -> Int?
+    {
+        EngineTuning.threads(user: settings.threads, engine: engine, capped: engine.capsThreads(for: model.info),
+                             fast: estimate?.strategy == .fromDisk ? EngineTuning.diskThreads() : EngineTuning.fastCores())
     }
 
     var thinkingOffRequestBody: [String: JSONValue]?
@@ -229,7 +235,7 @@ extension AppState
         options.apiKey = wantedAPIKey
         options.modelName = settings.serverExposed ? model.displayName : nil
         //The user's figure, then the engine's, then this Mac's fast cores
-        options.threads = EngineTuning.threads(user: settings.threads, engine: engine, capped: engine.capsThreads(for: model.info))
+        options.threads = threads(engine: engine, model: model, estimate: estimate)
         options.cpuExpertLayers = estimate.cpuExpertLayers
         options.blockCount = blockCount
         options.pictures = estimate.pictures
@@ -659,6 +665,8 @@ extension AppState
         {
             let limit = budget.unified ? budget.gpuBytes : budget.ramLimitBytes
             let bytes = max(process, report.cardBytes + report.hostBytes)
+            //macOS does not count parts of a file held in memory as the engine's own
+            if loaded.estimate.strategy == .fromDisk { return MemoryUse(bytes: loaded.estimate.gpuBytes, limit: limit, onCard: false, estimated: true) }
             if bytes > 0 { return MemoryUse(bytes: bytes, limit: limit, onCard: false, estimated: false) }
             return MemoryUse(bytes: budget.unified ? loaded.estimate.gpuBytes : loaded.estimate.ramBytes, limit: limit, onCard: false, estimated: true)
         }
@@ -682,6 +690,7 @@ extension AppState
     {
         guard let loaded = loadedModel else { return nil }
         if !loaded.estimate.layoutName.isEmpty { return "\(loaded.estimate.layoutName): \(loaded.estimate.placement)" }
+        if loaded.estimate.strategy == .fromDisk { return "Processor only, reading parts of the model from the SSD" }
         if loaded.estimate.strategy == .processorPreferred { return "Processor only, the faster layout for this model on this Mac" }
         if engineInUse?.usesGraphicsCard == false || loaded.estimate.strategy == .processorOnly { return "Processor only" }
         var text: String

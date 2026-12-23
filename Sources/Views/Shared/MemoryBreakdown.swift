@@ -15,7 +15,7 @@ struct MemoryBreakdown: View
             //With nothing on the card it is all one pool, even on a Mac that has a card
             if budget.unified || budget.processorOnly || estimate.strategy.nothingOnCard
             {
-                KeyValueRow(label: "Model", value: ByteText.string(estimate.weightsBytes))
+                KeyValueRow(label: estimate.strategy == .fromDisk ? "Model, the part in memory" : "Model", value: ByteText.string(estimate.weightsBytes))
                 KeyValueRow(label: context, value: ByteText.string(estimate.contextBytes))
                 KeyValueRow(label: "Working memory", value: ByteText.string(estimate.overheadBytes))
                 pictures(shown: true)

@@ -143,6 +143,7 @@ enum TestMain
         runLayeringWordsTests()
         await runSecondEngineTests()
         runExpertLayeringTests()
+        runDiskTests()
         runEngineRecoveryTests()
         await runScreenKeeperTests()
         await runCommandResolverTests()

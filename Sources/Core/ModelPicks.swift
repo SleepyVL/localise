@@ -25,6 +25,8 @@ struct ModelPick: Equatable, Identifiable
     var readsPictures: Bool { pictureBytes > 0 }
     var totalBytes: UInt64 { bytes + pictureBytes }
 
+    var tableBytes: UInt64 = 0 //A table of words that is looked up a line at a time
+
     //Enough of a header to plan with before the file is here, taking the experts as 8 of 256
     var architecture = ""
     var header: GGUFInfo
@@ -37,7 +39,8 @@ struct ModelPick: Equatable, Identifiable
         info.metadata[architecture + ".nextn_predict_layers"] = .unsigned(1)
         let part = 1.0 / 32
         let shared = (Double(working) / Double(whole) - part) / (1 - part)
-        info.layout = GGUFLayout.even(fileBytes: bytes, blocks: info.blockCount, expertShare: (1 - shared) * Double(info.blockCount + 1) / Double(info.blockCount))
+        info.layout = GGUFLayout.even(fileBytes: bytes - min(tableBytes, bytes), blocks: info.blockCount, expertShare: (1 - shared) * Double(info.blockCount + 1) / Double(info.blockCount))
+        info.layout?.perLayerTableBytes = min(tableBytes, bytes)
         return info
     }
 
@@ -82,7 +85,7 @@ enum ModelPicks
     static let STRONG_FROM: UInt64 = 14_000_000_000
 
     static let qwen4 = ModelPick(name: "Qwen4 35B A3B", repo: "unsloth/Qwen4-35B-A3B-GGUF", file: "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M.gguf",
-                                 bytes: 35_184_587_040, pictureBytes: 902_822_144, working: 3, whole: 35, architecture: "qwen4exp")
+                                 bytes: 35_184_587_040, pictureBytes: 902_822_144, working: 3, whole: 35, tableBytes: 11_520_000_000, architecture: "qwen4exp")
     static let qwen36 = ModelPick(name: "Qwen3.6 35B A3B", repo: "ggml-org/Qwen3.6-35B-A3B-GGUF", file: "Qwen3.6-35B-A3B-Q4_K_M.gguf",
                                   bytes: 20_542_732_576, pictureBytes: 902_822_144, pictureFile: "mmproj-Qwen3.6-35B-A3B-BF16.gguf", working: 3, whole: 35)
     static let gemma26 = ModelPick(name: "Gemma 4 26B A4B", repo: "ggml-org/gemma-4-26B-A4B-it-GGUF", file: "gemma-4-26B-A4B-it-Q4_0.gguf",
@@ -156,7 +159,7 @@ enum ModelPicks
         pick.bytes = bytes
         var plan = FitCalculator.plan(info: pick.header, budget: budget, preferredContext: FitCalculator.COMFORTABLE_CONTEXT)
         let fit = DiscoverFit.fit(fileBytes: bytes, budget: budget)
-        if !fit.canRun { (plan.verdict, plan.notes) = (.tooBig, [fit.detail]) }
+        if !fit.canRun, plan.strategy != .fromDisk || plan.verdict == .tooBig { (plan.verdict, plan.notes) = (.tooBig, [fit.detail]) }
         return RunOutlook(plan, info: pick.header, budget: budget, speed: speed)
     }
 

@@ -44,6 +44,12 @@ enum FitNumbers
     static let LONG_CONTEXT = 32768
     static let LONG_CONTEXT_TEXT = "A context this long takes graphics memory that the experts would use, so replies are slower than at 16,384. Reading a very long chat for the first time can take many minutes."
     static let LAYERING_RULE = "A layer count or expert placement set by hand takes over from the layering. Choosing a layering puts both back on Auto."
+    //Reading experts from the SSD, measured on a MacBook Air M4 with 16 GB
+    static let DISK_SHARE_PERCENT: UInt64 = 60 //Above this macOS starts taking the experts back
+    static let DISK_LEAST_BYTES: UInt64 = 2048 * MEGABYTE
+    static let DISK_LEAST_PART: UInt64 = 5 //Keeping less than a fifth was never tried
+    static let DISK_READING_STEP = 2048
+    static let DISK_TRIED: Set<String> = ["qwen4exp"]
     static let CARD_OVERRIDE_WARNING = "On this Mac this model stalls for seconds at a time when it shares the work with the graphics card. Left on Auto it runs on the processor alone, which measured faster."
 }
 
@@ -172,6 +178,7 @@ struct MemoryBudget: Equatable
     var pictures = PictureTuning()
     var setAsideBytes: UInt64 = 0 //Used by the picture reader, and counted in every sum
     var expertTuning: ArchitectureTuning? //Use tuning(for:), which knows when these apply
+    var readsExperts = false //True when the engine can read experts from the SSD as they are needed
 
     static let MEGABYTE: UInt64 = 1024 * 1024
     static let GIGABYTE: UInt64 = 1024 * 1024 * 1024
@@ -224,8 +231,9 @@ enum LoadStrategy: String, Codable, Equatable
     case processorOnly
     case processorPreferred
     case tiered
+    case fromDisk
 
-    var nothingOnCard: Bool { self == .processorOnly || self == .processorPreferred }
+    var nothingOnCard: Bool { self == .processorOnly || self == .processorPreferred || self == .fromDisk }
 }
 
 //nil leaves the choice to the planner
@@ -271,6 +279,7 @@ struct LoadEstimate: Equatable
     var layering: LayoutTuning?
     var readingStep: Int?
     var tierBytes: UInt64 = 0 //Part of gpuBytes
+    var keptBytes: UInt64 = 0 //Experts held in memory when the rest are read from the SSD
     var pictures: PicturePlan?
     var picturesLeftOut: String?
 
@@ -294,6 +303,7 @@ struct LoadEstimate: Equatable
         case .processorOnly: return "Runs on the processor"
         case .processorPreferred: return FitNumbers.PROCESSOR_PREFERRED_TEXT
         case .tiered: return "Every layer on the graphics card, with the most used experts beside them"
+        case .fromDisk: return "Reads parts of the model from the SSD as it goes"
         }
     }
 
@@ -309,6 +319,7 @@ struct LoadEstimate: Equatable
         case .processorOnly: return "processor only"
         case .processorPreferred: return layoutName.isEmpty ? "processor only, the faster layout for this model here" : "processor only"
         case .tiered: return "\(totalLayers) layers and \(ByteText.string(tierBytes)) of experts on the graphics card"
+        case .fromDisk: return "processor only, with \(ByteText.string(keptBytes)) of experts in memory and the others read from the SSD"
         }
     }
 }
@@ -492,7 +503,7 @@ enum FitCalculator
                 {
                     estimate.notes.append("A split like this is only a little faster than the processor alone. Where a smaller context would let every layer fit on the graphics card, that is several times faster.")
                 }
-            case .tiered: break
+            case .tiered, .fromDisk: break
             case .processorOnly, .processorPreferred:
                 estimate.notes.append(budget.processorOnly ? "This Mac has no graphics engine, so the model runs on the processor."
                                                            : "Nothing is on the graphics card, so the model runs on the processor.")
@@ -502,6 +513,38 @@ enum FitCalculator
         {
             estimate.notes.append("The model was trained with a context of \(info.contextLength) tokens. Going past it usually gives worse answers.")
         }
+        return estimate
+    }
+
+    //The model file is only ever read, so macOS never has to write any of it back to the SSD
+    static func fromDisk(info: GGUFInfo, contextLength: Int, budget: MemoryBudget, flashAttention: Bool) -> LoadEstimate
+    {
+        var estimate = self.estimate(info: info, contextLength: contextLength, gpuLayers: 0, budget: budget, flashAttention: flashAttention)
+        let experts = layout(of: info).totalExpertBytes
+        let steps = UInt64(FitNumbers.DISK_READING_STEP) / FitNumbers.BATCH_SLOTS
+        let working = FitNumbers.WORKING_BASE_BYTES + (workingBytes(info, contextLength: contextLength, flashAttention: flashAttention) - FitNumbers.WORKING_BASE_BYTES) * steps
+        let used = info.sharedRead + estimate.contextBytes + working + FitNumbers.HOST_OVERHEAD_BYTES + budget.setAsideBytes
+        let limit = min(budget.ramBytes / 100 * FitNumbers.DISK_SHARE_PERCENT, budget.gpuBytes)
+        let least = max(FitNumbers.DISK_LEAST_BYTES, experts / FitNumbers.DISK_LEAST_PART)
+        let kept = min(limit > used ? limit - used : 0, experts) / MemoryBudget.MEGABYTE * MemoryBudget.MEGABYTE
+
+        estimate.strategy = .fromDisk
+        estimate.keptBytes = kept
+        estimate.readingStep = FitNumbers.DISK_READING_STEP
+        estimate.weightsBytes = info.sharedRead + kept
+        estimate.overheadBytes = working + FitNumbers.HOST_OVERHEAD_BYTES
+        estimate.gpuBytes = used + kept
+        estimate.ramBytes = used + kept
+        if kept < least
+        {
+            estimate.verdict = .tooBig
+            estimate.notes = ["Even reading parts of it from the SSD, it needs about \(ByteText.string(used + least)) of memory and this Mac can spare about \(ByteText.string(limit))."]
+            return estimate
+        }
+        estimate.verdict = .partlyOnCPU
+        estimate.notes = ["This model is bigger than this Mac's memory. Localise keeps \(ByteText.string(kept)) of its experts in memory and reads the others from the SSD when they are needed. It only reads the model and never writes to it, and reading does not wear an SSD the way writing does.",
+                          "Long messages and documents take a while to read. If other apps need the memory, Localise gives some back and replies get slower."]
+        if !FitNumbers.DISK_TRIED.contains(info.architecture) { estimate.notes.append("Reading from the SSD has not been tried with this kind of model yet.") }
         return estimate
     }
 
@@ -863,6 +906,15 @@ enum FitCalculator
                 let estimate = attempt(context, layers, experts)
                 if estimate.verdict != .tooBig { return estimate }
                 layers -= 1
+            }
+        }
+
+        if budget.unified, budget.readsExperts, info.isMixtureOfExperts
+        {
+            for context in contexts
+            {
+                let estimate = fromDisk(info: info, contextLength: context, budget: budget, flashAttention: choices.flashAttention)
+                if estimate.verdict != .tooBig { return reduced(estimate, why: "so enough of the model stays in memory") }
             }
         }
 

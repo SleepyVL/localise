@@ -172,6 +172,12 @@ enum EngineTuning
         }
         return max(1, ProcessInfo.processInfo.activeProcessorCount / 2)
     }
+
+    //Reading experts from the SSD was fastest on 8 of the 10 cores of an M4
+    static func diskThreads(fast: Int = fastCores(), physical: Int = physicalCores()) -> Int
+    {
+        max(fast, physical - 2)
+    }
 }
 
 struct Engine: Equatable, Identifiable
@@ -253,6 +259,7 @@ struct Engine: Equatable, Identifiable
         budget.tuning = tuning(capabilities: capabilities, pool: pool, ramBytes: ramBytes, cards: cards)
         budget.expertTuning = expertTuning(capabilities: capabilities, pool: pool, ramBytes: ramBytes, cards: cards)
         budget.pictures = pictureTuning
+        budget.readsExperts = budget.unified && capabilities.flags.contains(EngineArguments.READ_EXPERTS)
         return budget
     }
 
@@ -593,12 +600,16 @@ enum EngineArguments
         var environment: [String: String] = [:]
         var folderValues: [String] = []
         var pictures: PicturePlan?
+        var keptBytes: UInt64 = 0 //Experts to hold in memory, reading the others from the SSD
+        var readingStep: Int?
     }
 
     static let READING_STEP = "--ubatch-size"
+    static let READ_EXPERTS = "--moe-disk-mib"
 
     static func follow(_ estimate: LoadEstimate, options: inout Options)
     {
+        if estimate.strategy == .fromDisk { (options.keptBytes, options.readingStep) = (estimate.keptBytes, estimate.readingStep) }
         guard let layout = estimate.layering else { return }
         options.layoutArgs = layout.arguments(tierBytes: estimate.tierBytes)
         if let step = estimate.readingStep { options.layoutArgs? += [READING_STEP, String(step)] }
@@ -661,6 +672,14 @@ enum EngineArguments
             if all, !engine.moeArgs.isEmpty { args += engine.moeArgs }
             else if !all, capabilities.supports("--n-cpu-moe") { args += ["--n-cpu-moe", String(options.cpuExpertLayers)] }
             else if capabilities.supports("--cpu-moe") { args += ["--cpu-moe"] } //Keeping more off the card is the safe direction
+        }
+
+        if options.keptBytes > 0
+        {
+            args += [READ_EXPERTS, String(options.keptBytes / MemoryBudget.MEGABYTE)]
+            //Repacking would copy the other weights into memory that macOS may have to write to the SSD
+            if capabilities.supports("--no-repack") { args += ["--no-repack"] }
+            if let step = options.readingStep, !engineSets(READING_STEP) { args += [READING_STEP, String(step)] }
         }
 
         if let type = options.draftType, !options.draftArgs.isEmpty, capabilities.supportsDraft(type), !engineSets("--spec-type")

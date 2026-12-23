@@ -76,6 +76,10 @@ struct RunOutlook: Equatable
     static let WELL = 8.0
     //Seconds to hand one layer from the card to the processor and back
     static let HANDOVER = 0.003
+    //Bytes a second from the SSD, on the low side
+    static let SSD = 1.5e9
+    //Part of the experts missing from memory that a token still asks for. The most used ones are the ones kept
+    static let MISSED = 0.2
 
     var verdict: RunVerdict
     var reason: String
@@ -118,6 +122,9 @@ struct RunOutlook: Equatable
             let part = experts * waiting / Double(max(estimate.expertLayers, 1))
             seconds = (shared + experts - part) / speed.card + part / speed.memory + waiting * HANDOVER
         case .tiered: seconds = shared / speed.card + experts / speed.memory
+        case .fromDisk:
+            let held = Double(estimate.keptBytes) / Double(max(FitCalculator.layout(of: info).totalExpertBytes, 1))
+            seconds = (shared + experts) / speed.memory + experts * (1 - min(held, 1)) * MISSED / SSD
         //Splitting by layers is only a little faster than the processor alone
         case .splitLayers, .processorOnly, .processorPreferred, .expertsInMemory: seconds = (shared + experts) / speed.memory
         }
@@ -153,6 +160,7 @@ struct RunOutlook: Equatable
         case .expertsInMemory: return "The graphics card and the processor share it, with its experts in normal memory."
         case .splitLayers: return "\(estimate.gpuLayers) of its \(estimate.totalLayers) layers are on the graphics card and the processor does the rest."
         case .processorOnly, .processorPreferred: return "It runs on the processor."
+        case .fromDisk: return "It is bigger than this Mac's memory, so parts of it are read from the SSD as it goes."
         case .tiered: return "The graphics card runs it, with its most used experts there and the others on the processor."
         }
     }

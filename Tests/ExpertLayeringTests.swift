@@ -6,7 +6,7 @@ private let SECOND = "macos-x86_64-metal-tier"
 private let CONTEXTS = [8192, 16384, 32768]
 
 //Tensor names and sizes copied from the engine's log of loading Qwen4-35B-A3B
-private func realModel(as architecture: String) throws -> GGUFInfo
+func realModel(as architecture: String) throws -> GGUFInfo
 {
     var numbers = ["block_count": 41, "context_length": 1_048_576, "embedding_length": 2048, "attention.head_count": 16, "attention.head_count_kv": 2,
                    "attention.key_length": 256, "attention.value_length": 256, "expert_count": 256, "expert_used_count": 8, "nextn_predict_layers": 1,
