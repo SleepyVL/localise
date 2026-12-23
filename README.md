@@ -21,8 +21,8 @@ keeps the busiest experts on the graphics card while the processor works on the 
 
 It is the same model file both times. Nothing is cut out of the model to make it faster.
 
-"Experts shared" has only been proven with that model on that Mac so far, and its engine is **not in this repository
-yet**. The aim is to bring it to more models and more Macs.
+"Experts shared" has only been proven with that model on that Mac so far. The aim is to bring it to more models and more
+Macs.
 
 The other aim is that anyone can use it. Localise suggests models that suit your Mac, tells you how well each one will
 run before you download it, and keeps your chats on your Mac.
@@ -80,13 +80,9 @@ macOS 15 or later. What you can run depends mostly on memory: the app works out 
 | Other Intel Macs with an AMD card | Should work, more slowly on smaller cards. Not tried. |
 | Intel Macs without a separate graphics card | Not tried, and likely to be slow. |
 
-Localise needs an engine to run a model: a build of [llama.cpp](https://github.com/ggml-org/llama.cpp) for
-your kind of Mac. The engine programs are not in this repository yet, so a copy you build yourself needs one:
-
-- **Apple silicon.** Run `brew install llama.cpp`. The engine in `Engines/macos-arm64-metal` points at it.
-- **Intel with an AMD graphics card.** The `NOTES.md` in `Engines/macos-x86_64-vulkan` says how to build it.
-
-Without an engine the app still opens, and it says what is missing.
+The engine that runs the models is built into the app, so there is nothing else to install. It is
+[llama.cpp](https://github.com/ggml-org/llama.cpp), changed to add "Experts shared", and its source is in the `llama.cpp`
+folder here.
 
 ## Which models it runs
 
@@ -96,7 +92,7 @@ as Llama, Qwen, Gemma, Mistral and DeepSeek, in a size that fits your Mac. Some 
 It does not run MLX or safetensors files, or models that make pictures or speech.
 
 "Experts shared" is a faster way to run a big mixture-of-experts model on the 2019 MacBook Pro. It is proven with Qwen4
-35B A3B only, and the engine for it is not published yet.
+35B A3B only. To use it, pick it under **How it runs**, in the Advanced part of Chat settings.
 
 ## Building
 
@@ -105,10 +101,15 @@ You need the Xcode Command Line Tools (`xcode-select --install`), not Xcode itse
 ```
 ./build.sh                           build and install to /Applications
 ./build.sh --no-install              build and leave the app in build/
+./build.sh --all-macs                put the engines for Intel and Apple silicon in the app
 ./build.sh --test                    build and run the tests
 ./build.sh --no-install --native     a quick build for this Mac's processor only
-./build.sh --bundle-engine <folder>  put an engine folder inside the app
+./build.sh --bundle-engine <folder>  use an engine folder of your own
 ```
+
+The first build also builds the engine, which takes several minutes. After that it is only built again when its source
+changes. It downloads [cmake](https://cmake.org) if you do not have it, and for Intel also MoltenVK and shaderc, and checks
+each one is the right file.
 
 The build makes one app for both Apple silicon and Intel. It is signed ad hoc, which is enough to run it on your
 own Macs. If you copy it to another Mac in a way that marks it as downloaded (AirDrop, a browser, a zip from the web), macOS
@@ -117,9 +118,8 @@ will refuse to open it until you clear that mark: `xattr -dr com.apple.quarantin
 `--native` compiles for one processor type with optimising off. It is for trying a change, not for sharing, and
 it is never installed.
 
-`--bundle-engine <folder>` copies an engine folder (see "Engines") into the app and signs every program and
-library in it. Give it once for each engine. When the engine's programs are in its own folder, the result is an
-app that runs on a Mac with nothing else installed.
+Only the engine for the Mac you build on goes in the app, unless you ask for `--all-macs`. `--bundle-engine <folder>`
+copies in an engine folder (see "Engines") in place of the one with the same id, and can be given more than once.
 
 The app's name, bundle id and version are in `Sources/Core/AppInfo.swift`, and the build script reads them from there.
 
@@ -557,12 +557,23 @@ asks for more. If an engine's `defaultArgs` set `--flash-attn`, that is final an
 in the app is hidden. Otherwise flash attention defaults to on for Metal and off for
 everything else.
 
-`Engines/macos-x86_64-metal-tier` is such a second engine: it runs the experimental "Experts shared"
-layering of `Engines/macos-x86_64-vulkan`. Its programs are not in the repository. Its `update.sh`
-copies them in from a build and checks them, and its `NOTES.md` says how it works.
+### The engines here
 
-`Engines/macos-arm64-metal` is a development engine for Apple silicon. It points at
-Homebrew's llama.cpp (`brew install llama.cpp`) instead of carrying its own copy.
+| Folder | For |
+| --- | --- |
+| `Engines/macos-arm64-metal` | Apple silicon |
+| `Engines/macos-x86_64-vulkan` | Intel Macs with an AMD graphics card |
+| `Engines/macos-x86_64-metal-tier` | only "Experts shared", on the same Macs |
+
+`Engines/build.sh` builds all of them from the source in `llama.cpp`. That is llama.cpp b13368 without the parts a Mac
+does not need. The main additions are:
+
+| Where | What |
+| --- | --- |
+| `src/llama-moe-tier*` | picks which experts live on the graphics card, and runs the rest on the processor |
+| `ggml/src/ggml-metal/ggml-metal-tier.*` | copies experts to the card while it works |
+| `ggml/src/ggml-metal/ggml-metal-amd.*`, `kernels/amd.metal` | faster Metal code for AMD cards |
+| `tests` | tests for all of that |
 
 ## Layout of the code
 
@@ -577,7 +588,8 @@ Sources/Views         the sidebar, the top bar, one file per page, the menu for 
 Sources/Views/Shared  the pieces every page is built from: rows, buttons, fields, notices
 Tests                 unit tests and the stub servers
 Tools                 the script that draws the app icon
-Engines               engines copied into the app at build time
+Engines               what the app needs to know about each engine, and the script that builds them
+llama.cpp             the source the engines are built from
 docs                  pictures for this page
 ```
 
@@ -612,7 +624,7 @@ The app itself uses only Apple's frameworks. The engines are other people's work
 | [JSON for Modern C++](https://github.com/nlohmann/json) | part of llama.cpp | MIT |
 | [cpp-httplib](https://github.com/yhirose/cpp-httplib), [xxHash](https://github.com/Cyan4973/xxHash), rotate-bits, [Wuffs](https://github.com/google/wuffs), [miniaudio](https://github.com/mackron/miniaudio), [subprocess.h](https://github.com/sheredom/subprocess.h) | parts of llama.cpp | MIT, BSD, Apache 2.0 or public domain, listed in their files |
 
-The full texts are in the `licences` folder of each Intel engine, under `Engines`. The Vulkan engine carries one small patch to
-llama.cpp, kept in its `patches` folder. The `macos-x86_64-metal-tier` engine is a changed build of llama.cpp.
+The full texts are in the `licences` folder of each engine, under `Engines`. The `llama.cpp` folder is a changed copy of
+llama.cpp, with its own licence and list of authors in it.
 
 Models are not part of Localise. Each has its own licence, shown with its files on Find models where its publisher states one.

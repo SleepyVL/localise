@@ -83,5 +83,5 @@
     ],
     "budgetArg": "--reasoning-budget"
   },
-  "notes": "Only runs the tiered layering of the engine macos-x86_64-vulkan, for a mixture-of-experts model on the 2019 16-inch MacBook Pro (AMD Radeon Pro 5500M, 8 GB). It is never the Mac's main engine. The layering's own arguments and environment are in that engine's engine.json. Flash attention must stay off: the engine turns on its own for the layers that can use it. NOTES.md says how the memory figures were measured. The programs are not in the repository: update.sh copies them in from a build and SOURCE.txt says which build it was."
+  "notes": "Only runs the tiered layering of the engine macos-x86_64-vulkan, for a mixture-of-experts model on the 2019 16-inch MacBook Pro (AMD Radeon Pro 5500M, 8 GB). It is never the Mac's main engine. The layering's own arguments and environment are in that engine's engine.json. Flash attention must stay off: the engine turns on its own for the layers that can use it. NOTES.md says how the memory figures were measured."
 }

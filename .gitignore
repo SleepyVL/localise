@@ -1,7 +1,7 @@
 #Build output
 build/
 
-#Engine binaries are built separately and are too big for the repo
+#Engine programs, made by Engines/build.sh
 Engines/*/bin/
 Engines/*/lib/
 

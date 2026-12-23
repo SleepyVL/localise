@@ -7,25 +7,32 @@ cd "$(dirname "$0")"
 
 usage()
 {
-    echo "Usage: ./build.sh [--no-install] [--test] [--native] [--bundle-engine <folder>]..."
+    echo "Usage: ./build.sh [--no-install] [--test] [--native] [--all-macs] [--no-engine] [--bundle-engine <folder>]..."
     echo "  --no-install             leave the app in build/ instead of installing it"
     echo "  --test                   build and run the tests instead of the app"
     echo "  --native                 build for this Mac's processor only, without optimising:"
     echo "                           quicker, for trying a change, not for sharing"
+    echo "  --all-macs               put the engines for both Apple silicon and Intel in the app,"
+    echo "                           not only the ones for this Mac"
+    echo "  --no-engine              do not build an engine that is missing"
     echo "  --bundle-engine <folder> copy an engine folder (engine.json, llama-server and its"
-    echo "                           libraries) into the app, so the app runs on a Mac with"
-    echo "                           nothing else installed. Can be given more than once."
+    echo "                           libraries) into the app in place of the one with the"
+    echo "                           same id. Can be given more than once."
 }
 
 INSTALL=1
 TEST=0
 NATIVE=0
+ENGINE_ARCHS="$(uname -m)"
+BUILD_ENGINES=1
 BUNDLED_ENGINES=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --no-install) INSTALL=0 ;;
         --test) TEST=1 ;;
         --native) NATIVE=1 ;;
+        --all-macs) ENGINE_ARCHS="arm64 x86_64" ;;
+        --no-engine) BUILD_ENGINES=0 ;;
         --bundle-engine)
             if [ $# -lt 2 ]; then echo "--bundle-engine needs a folder"; exit 1; fi
             #Made absolute, because the script works from its own folder
@@ -83,11 +90,29 @@ if [ ! -f Resources/AppIcon.icns ] || [ Tools/makeicon.swift -nt Resources/AppIc
 fi
 cp Resources/AppIcon.icns "$CONTENTS/Resources/AppIcon.icns"
 
-if [ -d Engines ]; then
-    echo "  copying engines"
-    mkdir -p "$CONTENTS/Resources/Engines"
-    cp -R Engines/. "$CONTENTS/Resources/Engines/"
-fi
+#Adds the engines for the wanted processors, and builds any that are missing or older than their source
+for ENGINE_ARCH in $ENGINE_ARCHS; do
+    OUTDATED=0
+    for ENGINE in Engines/*-"$ENGINE_ARCH"-*; do
+        PROGRAM="$ENGINE/bin/llama-server"
+        if [ ! -x "$PROGRAM" ] || [ -n "$(find llama.cpp Engines/build.sh -type f -newer "$PROGRAM" -print -quit)" ]; then OUTDATED=1; fi
+    done
+    if [ "$OUTDATED" -eq 1 ] && [ "$BUILD_ENGINES" -eq 1 ]; then Engines/build.sh "$ENGINE_ARCH"; fi
+    for ENGINE in Engines/*-"$ENGINE_ARCH"-*; do
+        ENGINE_ID="$(basename "$ENGINE")"
+        for OTHER in ${BUNDLED_ENGINES[@]+"${BUNDLED_ENGINES[@]}"}; do
+            if [ "$(plutil -extract id raw -o - "$OTHER/engine.json" 2>/dev/null || true)" = "$ENGINE_ID" ]; then continue 2; fi
+        done
+        if [ -x "$ENGINE/bin/llama-server" ]; then BUNDLED_ENGINES+=("$(pwd)/$ENGINE"); fi
+    done
+done
+
+#The other engines go in without their programs, so the app can say what they are for
+for ENGINE in Engines/*/; do
+    TARGET="$CONTENTS/Resources/$ENGINE"
+    mkdir -p "$TARGET"
+    cp "$ENGINE/engine.json" "$TARGET"
+done
 
 #Everything copied has to be signed, or Apple silicon refuses to run it
 for ENGINE in ${BUNDLED_ENGINES[@]+"${BUNDLED_ENGINES[@]}"}; do

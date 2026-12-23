@@ -8,29 +8,8 @@ It only runs one layering of `macos-x86_64-vulkan`, "Experts shared", and is nev
 (`onlyForLayouts`). Nothing is inherited from the other engine's file. That layering is experimental, so the app never
 picks it by itself and offers the way back to Automatic if it fails.
 
-## Contents
-
-| Path | What | In the repository |
-| --- | --- | --- |
-| `engine.json` | contract with the app | yes |
-| `update.sh` | copies in a built engine and checks it | yes |
-| `bin/llama-server` | the server the app launches | no, put there by `update.sh` |
-| `lib/` | libraries it needs, if any. The build so far is one program with none | no, the same |
-| `SOURCE.txt` | the commit, version and checksums of what is in `bin` and `lib` | yes, written by `update.sh` |
-| `licences/` | llama.cpp and the code bundled in it | yes |
-
-## Putting a new build in
-
-```
-Engines/macos-x86_64-metal-tier/update.sh <the engine's checkout>/build-x86
-git add Engines/macos-x86_64-metal-tier/SOURCE.txt
-```
-
-It refuses a build that is not x86_64, loads anything from Homebrew or a build folder, has its Metal code in a separate
-file, or whose `--help` lacks an option the layering passes. The copy already here is left alone when that happens.
-`update.sh --check` checks the copy that is here.
-
-The changed llama.cpp it is built from is not published yet, so for now you cannot build this engine yourself.
+`Engines/build.sh x86_64` builds it from the source in `llama.cpp`. The tier itself is in `src/llama-moe-tier*` and
+`ggml/src/ggml-metal/ggml-metal-tier.*` there.
 
 ## How it works
 

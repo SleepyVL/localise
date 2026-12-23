@@ -1,0 +1,20 @@
+#Tests for what Localise adds, and llama.cpp's own check of every operation
+llama_add_compile_flags()
+
+function(localise_test name)
+    add_executable(${name} ${name}.cpp)
+    target_compile_features(${name} PRIVATE cxx_std_17)
+    target_link_libraries(${name} PRIVATE ${ARGN})
+    target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/ggml/src ${PROJECT_SOURCE_DIR}/ggml/src/ggml-metal)
+endfunction()
+
+find_package(Threads REQUIRED)
+localise_test(test-backend-ops ggml Threads::Threads)
+localise_test(test-moe-tier llama llama-common)
+localise_test(test-qsa-scan llama llama-common)
+localise_test(test-draft-vocab llama llama-common)
+if (GGML_METAL)
+    localise_test(test-tier-card ggml llama-common)
+    localise_test(test-metal-amd ggml ggml-metal objc llama-common)
+    localise_test(test-metal-amd-attn ggml ggml-metal llama-common)
+endif()

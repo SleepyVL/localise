@@ -1,4 +1,0 @@
-commit   0aaac1aee06fec04c6ab24a9cf311a1d5fae1f5d
-version  1.2.0-dev (build 142, commit 0aaac1a)
-copied   2026-12-23 11:07
-sha256   d125ae70e994b071ddc5e878b4e65020a51e03aa74a1b2d1bafd4a7bf127d777  bin/llama-server

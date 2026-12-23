@@ -2,8 +2,9 @@
     "id": "macos-arm64-metal",
     "arch": "arm64",
     "backend": "metal",
-    "llamaCppVersion": "b10809",
-    "server": "/opt/homebrew/bin/llama-server",
+    "llamaCppVersion": "b13368",
+    "llamaCppRelease": "v1.2.0",
+    "server": "bin/llama-server",
     "env": {},
     "defaultArgs": [],
     "gpu": {},
@@ -26,5 +27,5 @@
         ],
         "budgetArg": "--reasoning-budget"
     },
-    "notes": "Development engine for Apple silicon. It points at Homebrew's llama.cpp instead of bundling a copy, so it only works on a Mac that has `brew install llama.cpp`. Apple silicon shares one pool of memory between the processor and the graphics chip, so there is no vramMB here and Localise budgets from the Mac's total memory. For the same reason there is no architectures entry: a mixture-of-experts model has nothing to hand between two memories here, so it stays on the graphics chip, and drafting with a model's own block (draft-mtp, which this build lists) is left off until it has been measured as a gain on Apple silicon."
+    "notes": "The engine for Apple silicon, built by Engines/build.sh from the source in llama.cpp. Apple silicon shares one pool of memory between the processor and the graphics chip, so there is no vramMB here and Localise budgets from the Mac's total memory. For the same reason there is no architectures entry: a mixture-of-experts model has nothing to hand between two memories here, so it stays on the graphics chip, and drafting with a model's own block (draft-mtp, which this build lists) is left off until it has been measured as a gain on Apple silicon."
 }
