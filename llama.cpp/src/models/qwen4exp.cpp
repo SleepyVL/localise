@@ -533,6 +533,17 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
 
         ggml_build_forward_expand(gf, cur);
 
+        //Attention changes the residual little, so most of the experts can be told and read while it is worked out
+        if (model.experts_on_disk() && n_tokens <= 8) {
+            build_expert_guess(build_hc_mix(res_hc,
+                    model.layers[il].hc_ffn_norm,
+                    model.layers[il].hc_ffn_down,
+                    model.layers[il].hc_ffn_up,
+                    nullptr,
+                    model.layers[il].hc_ffn_down_inject,
+                    il).cur, il);
+        }
+
         if (hparams.is_recr(il)) {
             cur = build_layer_attn_linear(inp->get_recr(), cur, il);
         } else {

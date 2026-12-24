@@ -159,6 +159,8 @@ extern "C" {
 
     //The tensor's data must be a read-only mapping of the file from offset on
     GGML_BACKEND_API bool ggml_moe_disk_add(ggml_moe_disk_t disk, int layer, const struct ggml_tensor * tensor, const char * path, size_t offset);
+    //Reads these experts early, as the layer of the tensor with this data may be about to need them. A wrong guess only costs a read
+    GGML_BACKEND_API void ggml_moe_disk_guess(const void * data, const int32_t * experts, int64_t n);
     GGML_BACKEND_API void ggml_moe_disk_get_stats(ggml_moe_disk_t disk, struct ggml_moe_disk_stats * stats);
 
     GGML_BACKEND_API void ggml_cpu_fp32_to_fp32(const float *,       float *, int64_t);

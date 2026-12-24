@@ -250,6 +250,33 @@ void ggml_vec_dot_bf16(int n, float * GGML_RESTRICT s, size_t bs, ggml_bf16_t * 
         }
         GGML_F32x4_REDUCE_4(sumf, sum[0], sum[1], sum[2], sum[3]);
     }
+#elif defined(__ARM_NEON) && defined(__aarch64__)
+#define LOAD_LO(v) vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(v), 16))
+#define LOAD_HI(v) vreinterpretq_f32_u32(vshll_high_n_u16(v, 16))
+    // a product of two BF16 fits F32 exactly, and F64 sums give the same result as the plain loop below
+    float64x2_t acc[8];
+    for (int k = 0; k < 8; k++) {
+        acc[k] = vdupq_n_f64(0.0);
+    }
+    for (; i + 16 <= n; i += 16) {
+        const uint16x8_t x0 = vld1q_u16((const uint16_t *) (x + i));
+        const uint16x8_t x1 = vld1q_u16((const uint16_t *) (x + i + 8));
+        const uint16x8_t y0 = vld1q_u16((const uint16_t *) (y + i));
+        const uint16x8_t y1 = vld1q_u16((const uint16_t *) (y + i + 8));
+        const float32x4_t p[4] = {
+            vmulq_f32(LOAD_LO(x0), LOAD_LO(y0)), vmulq_f32(LOAD_HI(x0), LOAD_HI(y0)),
+            vmulq_f32(LOAD_LO(x1), LOAD_LO(y1)), vmulq_f32(LOAD_HI(x1), LOAD_HI(y1)),
+        };
+        for (int k = 0; k < 4; k++) {
+            acc[2*k + 0] = vaddq_f64(acc[2*k + 0], vcvt_f64_f32(vget_low_f32(p[k])));
+            acc[2*k + 1] = vaddq_f64(acc[2*k + 1], vcvt_high_f64_f32(p[k]));
+        }
+    }
+    for (int k = 0; k < 8; k++) {
+        sumf += vaddvq_f64(acc[k]);
+    }
+#undef LOAD_LO
+#undef LOAD_HI
 #endif
 
     for (; i < n; ++i) {

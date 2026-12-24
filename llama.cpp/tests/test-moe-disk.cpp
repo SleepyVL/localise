@@ -152,6 +152,12 @@ static void test(ggml_type type, size_t skew)
         }
         const int il = random() % N_LAYER;
         const std::vector<float> want = run(backend.get(), memory, il, input, picks, n_tokens);
+        std::vector<int32_t> guesses(picks.begin(), picks.begin() + 2); //Two right and the others mostly wrong
+        while (guesses.size() < 16)
+        {
+            guesses.push_back(random() % N_EXPERT);
+        }
+        ggml_moe_disk_guess(disk.down[step % 3 == 0 ? random() % N_LAYER : il]->data, guesses.data(), guesses.size());
         const std::vector<float> got  = run(backend.get(), disk,   il, input, picks, n_tokens);
         n_wrong += memcmp(want.data(), got.data(), want.size()*sizeof(float)) != 0;
     }

@@ -22,8 +22,8 @@ void ggml_moe_disk_want(struct ggml_moe_disk_tensor * tensor, const int64_t * ro
 //The experts of that product in the order to work on them, with the ones that are still being read last. -1 after the last
 int32_t ggml_moe_disk_turn(const struct ggml_moe_disk_tensor * tensor, int32_t i);
 
-//Comes back once the expert is in memory, and helps to read until then. first is true on one of the threads
-void ggml_moe_disk_wait(struct ggml_moe_disk_tensor * tensor, int32_t expert, bool first);
+//Comes back once the expert is in memory, and helps to read until then.
+void ggml_moe_disk_wait(struct ggml_moe_disk_tensor * tensor, int32_t expert, int ith, int nth);
 
 #ifdef __cplusplus
 }

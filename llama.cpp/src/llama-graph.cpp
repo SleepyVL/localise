@@ -1,5 +1,7 @@
 #include "llama-graph.h"
 
+#include "ggml-cpu.h"
+
 #include "llama-impl.h"
 #include "llama-model.h"
 #include "llama-moe-cache.h"
@@ -2421,6 +2423,29 @@ ggml_tensor * llm_graph_context::build_ffn(
     }
 
     return cur;
+}
+
+void llm_graph_context::build_expert_guess(ggml_tensor * cur, int il) const {
+    if (!model.experts_on_disk() || cur->ne[1] > 8) {
+        return;
+    }
+    const auto & layer = model.layers[il];
+    if (!layer.ffn_gate_inp || !layer.ffn_down_exps || layer.ffn_gate_inp->ne[0] != cur->ne[0] ||
+            !layer.ffn_gate_inp->buffer || !ggml_backend_buffer_is_host(layer.ffn_gate_inp->buffer)) {
+        return;
+    }
+    //The likeliest are right four times out of five, the last few only half the time
+    const int n_guess = (hparams.n_expert_used(il)*5 + 7)/8;
+    ggml_tensor * picks = ggml_argsort_top_k(ctx0, ggml_mul_mat(ctx0, layer.ffn_gate_inp, cur), n_guess);
+    picks = ggml_cont(ctx0, picks);
+    ggml_tensor * guess = ggml_custom_4d(ctx0, GGML_TYPE_I32, 1, 1, 1, 1, &picks, 1,
+        [](ggml_tensor * dst, int ith, int, void * experts) {
+            if (ith == 0) {
+                ggml_moe_disk_guess(((const ggml_tensor *) experts)->data, (const int32_t *) dst->src[0]->data, ggml_nelements(dst->src[0]));
+            }
+        }, 1, layer.ffn_down_exps);
+    cb(guess, "ffn_moe_guess", il);
+    ggml_build_forward_expand(gf, guess);
 }
 
 ggml_tensor * llm_graph_context::build_moe_ffn(

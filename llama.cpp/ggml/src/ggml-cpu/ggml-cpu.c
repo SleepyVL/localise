@@ -1200,6 +1200,15 @@ static inline void ggml_deinterleave_f32(
 
 // ggml_compute_forward_mul_mat
 
+// rows that a thread takes at a time when there is one row on the other side
+#if defined(__APPLE__) && defined(__aarch64__)
+#define GGML_ROW_CHUNK 16 // the slow cores of an Apple chip keep the fast ones waiting less this way
+#define GGML_SGEMM_ROWS 9 // fewer are drafted words, which come out exactly as one by one without it
+#else
+#define GGML_ROW_CHUNK 64
+#define GGML_SGEMM_ROWS 2
+#endif
+
 static void ggml_compute_forward_mul_mat_one_chunk(
     const struct ggml_compute_params * params,
     struct ggml_tensor * dst,
@@ -1467,7 +1476,7 @@ void ggml_compute_forward_mul_mat(
 
     const bool src1_cont = ggml_is_contiguous(src1);
 
-    if (!params->use_ref && src1_cont) {
+    if (!params->use_ref && src1_cont && ne11 >= GGML_SGEMM_ROWS) {
         for (int64_t i13 = 0; i13 < ne13; i13++)
             for (int64_t i12 = 0; i12 < ne12; i12++)
                 if (!llamafile_sgemm(params,
@@ -1545,7 +1554,7 @@ UseGgmlGemm1:;
     ggml_barrier(params->threadpool);
 
 #if GGML_USE_LLAMAFILE
-    if (!params->use_ref && src1->type != vec_dot_type) {
+    if (!params->use_ref && src1->type != vec_dot_type && ne11 >= GGML_SGEMM_ROWS) {
         const void* wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
         const size_t row_size = ggml_row_size(vec_dot_type, ne10);
 
@@ -1583,7 +1592,7 @@ UseGgmlGemm2:;
 #if defined(__s390x__)
         chunk_size = 1024;
 #else
-        chunk_size = 64;
+        chunk_size = GGML_ROW_CHUNK;
 #endif
     }
 
@@ -1929,7 +1938,7 @@ static void ggml_compute_forward_mul_mat_id(
         }
 
         if (on_disk) {
-            ggml_moe_disk_wait(on_disk, cur_a, ith == 0);
+            ggml_moe_disk_wait(on_disk, cur_a, ith, nth);
         }
 
         // tiled takes over if profitable for this expert (see tiled.h)
@@ -1946,7 +1955,7 @@ static void ggml_compute_forward_mul_mat_id(
 
         int chunk_size = 16;
         if (nr0 == 1 || nr1 == 1) {
-            chunk_size = 64;
+            chunk_size = GGML_ROW_CHUNK;
         }
 
         // disable for NUMA

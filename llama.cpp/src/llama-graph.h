@@ -1305,6 +1305,9 @@ struct llm_graph_context {
        llm_ffn_gate_type   type_gate,
                      int   il) const;
 
+    //With experts on the disk, starts reading the ones that layer il would pick for this input
+    void build_expert_guess(ggml_tensor * cur, int il) const;
+
     // build MoE FFN without bias tensors
     ggml_tensor * build_moe_ffn(
              ggml_tensor * cur,

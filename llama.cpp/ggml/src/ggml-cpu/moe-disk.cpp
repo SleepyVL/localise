@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -22,10 +23,9 @@
 #include <unistd.h>
 
 #include <cerrno>
-#include <cstdlib>
 #include <cstring>
 
-static const int     N_READERS     = 8;    //An SSD is faster when asked for several things at once
+static const int     N_CAREFUL     = 2000; //About 50 words
 static const int64_t MANY_ROWS     = 32;   //From here on a batch is prompt reading, which uses nearly every expert once
 static const int64_t LOOK_EVERY_US = 250000;
 static const int64_t CALM_US       = 20000000;
@@ -46,8 +46,9 @@ struct ggml_moe_disk_tensor
 enum piece_state : uint8_t
 {
     PIECE_LOOK, //Should be in memory, so only look whether macOS has taken it back
-    PIECE_READ,
+    PIECE_READ, //macOS has been asked for it, or is about to be
     PIECE_BUSY,
+    PIECE_ASKED, //On its way
     PIECE_READY,
 };
 
@@ -68,6 +69,7 @@ struct disk_layer
     std::vector<int32_t>              turn;  //The experts of this product, the ones in memory first
 
     std::vector<int> held;
+    std::vector<int> guessed; //1: read early for this product, 2: that was wrong, so it goes first after the next guess
     std::vector<std::list<std::pair<disk_layer *, int32_t>>::iterator> place;
 };
 
@@ -81,16 +83,18 @@ struct ggml_moe_disk
     std::vector<std::unique_ptr<disk_layer>> layers;
     std::list<std::pair<disk_layer *, int32_t>> order; //Next to go is last
 
-    std::vector<disk_piece> pieces; //To read, in the order they are used
-    std::atomic<size_t>     next{0};
-
-    std::vector<std::thread> readers;
+    std::deque<disk_piece>   now;   //To ask for, in the order they are used
+    std::deque<disk_piece>   ahead; //The same for guesses, which come second
+    std::deque<std::pair<disk_layer *, int32_t>> gone; //Experts to let go of, when there is nothing else to do
     std::mutex               lock;
     std::condition_variable  work;
-    uint64_t                 round   = 0;
-    int                      reading = 0; //Readers that are still on this round
-    bool                     stop    = false;
+    std::atomic<int>         n_queued{0};
+    std::thread              helper;
+    bool                     asleep = false;
+    std::atomic<bool>        stop{false};
 
+    int      careful  = 0; //Products to go in which every expert is looked for
+    size_t   sample   = 0;
     int64_t  looked   = 0;
     int64_t  reported = 0;
     int64_t  short_at = 0;
@@ -99,12 +103,13 @@ struct ggml_moe_disk
     std::atomic<bool> failed{false};
     std::atomic<uint64_t> n_read{0}, n_bytes{0}, n_lost{0};
     std::atomic<uint64_t> us_waited{0};
-    uint64_t n_picked = 0, n_missed = 0;
+    uint64_t n_picked = 0, n_missed = 0, n_guessed = 0, n_right = 0;
 };
 
 static std::mutex                                                       registry_lock;
 static std::unordered_map<const void *, ggml_moe_disk_tensor *>         registry;
 static std::atomic<int>                                                 n_registered{0};
+static std::atomic<uint64_t>                                            registry_version{0};
 
 static size_t page_size(void)
 {
@@ -118,9 +123,17 @@ ggml_moe_disk_tensor * ggml_moe_disk_find(const void * data)
     {
         return nullptr;
     }
-    std::lock_guard<std::mutex> hold(registry_lock);
-    const auto it = registry.find(data);
-    return it == registry.end() ? nullptr : it->second;
+    //Every thread asks for every product, so each has a copy
+    static thread_local std::unordered_map<const void *, ggml_moe_disk_tensor *> mine;
+    static thread_local uint64_t version = 0;
+    if (version != registry_version.load(std::memory_order_acquire))
+    {
+        std::lock_guard<std::mutex> hold(registry_lock);
+        mine    = registry;
+        version = registry_version.load(std::memory_order_relaxed);
+    }
+    const auto it = mine.find(data);
+    return it == mine.end() ? nullptr : it->second;
 }
 
 static uint64_t count_swapouts(void)
@@ -155,6 +168,7 @@ static void watch_memory(ggml_moe_disk * disk)
     if (swapping || memory_pressure() > 1)
     {
         disk->short_at = now;
+        disk->careful  = N_CAREFUL;
         const size_t less = std::max(disk->least, disk->budget - disk->budget/16);
         if (less < disk->budget)
         {
@@ -188,20 +202,27 @@ static void drop(const disk_layer * layer, int32_t expert)
 
 static void make_room(ggml_moe_disk * disk, const disk_layer * busy, const int64_t * rows)
 {
+    std::vector<std::pair<disk_layer *, int32_t>> gone;
     auto it = disk->order.end();
     while (disk->total > disk->budget && it != disk->order.begin())
     {
         --it;
         disk_layer * layer = it->first;
         const int32_t expert = it->second;
-        if (layer == busy && rows[expert] > 0)
+        if ((layer == busy && rows[expert] > 0) || layer->guessed[expert] == 1)
         {
             continue;
         }
-        drop(layer, expert);
+        gone.push_back({ layer, expert });
         layer->held[expert] = 0;
         disk->total -= layer->size;
         it = disk->order.erase(it);
+    }
+    if (!gone.empty())
+    {
+        std::lock_guard<std::mutex> hold(disk->lock);
+        disk->gone.insert(disk->gone.end(), gone.begin(), gone.end());
+        disk->n_queued += (int) gone.size();
     }
 }
 
@@ -211,139 +232,144 @@ static bool in_memory(uintptr_t address)
     return mincore((const void *) (address & ~(page_size() - 1)), 1, &state) != 0 || (state & MINCORE_INCORE);
 }
 
-static bool read_pages(ggml_moe_disk * disk, const ggml_moe_disk_tensor * t, size_t offset, size_t size)
+//Starts the read and comes back. macOS puts it straight in the file's own pages, which is where the weights are used from
+static void ask_for(ggml_moe_disk * disk, const ggml_moe_disk_tensor * t, int32_t expert)
 {
-    struct pages
-    {
-        char * data = nullptr;
-        size_t size = 0;
-        ~pages() { free(data); }
-    };
-    static thread_local pages scratch;
-
-    const size_t page = page_size();
-    const size_t first = offset & ~(page - 1);
-    const size_t last  = (offset + size + page - 1) & ~(page - 1);
-    if (scratch.size < last - first)
-    {
-        free(scratch.data);
-        scratch.size = last - first;
-        if (posix_memalign((void **) &scratch.data, page, scratch.size) != 0)
-        {
-            scratch.data = nullptr;
-            scratch.size = 0;
-            return false;
-        }
-    }
-    //What is read stays in memory as the file's own pages, which is where the weights are used from
-    for (size_t at = first; at < last; )
-    {
-        const ssize_t got = pread(t->file, scratch.data, last - at, (off_t) at);
-        if (got < 0 && errno == EINTR)
-        {
-            continue;
-        }
-        if (got <= 0)
-        {
-            return got == 0; //The end of the file
-        }
-        at += (size_t) got;
-        disk->n_bytes.fetch_add((uint64_t) got, std::memory_order_relaxed);
-    }
-    disk->n_read.fetch_add(1, std::memory_order_relaxed);
-    return true;
-}
-
-static void fetch(ggml_moe_disk * disk, const ggml_moe_disk_tensor * t, int32_t expert, bool look)
-{
-    const uintptr_t start  = (uintptr_t) t->data + t->size*expert;
-    const size_t    offset = t->offset + t->size*expert;
-    bool ok = true;
-    if (!look || !in_memory(start + t->size/2))
-    {
-        if (look)
-        {
-            disk->n_lost.fetch_add(1, std::memory_order_relaxed);
-        }
-        ok = read_pages(disk, t, offset, t->size);
-    }
-    else
-    {
-        if (!in_memory(start))
-        {
-            ok = read_pages(disk, t, offset, std::min(page_size(), t->size));
-        }
-        if (ok && !in_memory(start + t->size - 1))
-        {
-            ok = read_pages(disk, t, offset + t->size - 1, 1);
-        }
-    }
-    //The weights are still found through the mapping, only more slowly
-    if (!ok && !disk->failed.exchange(true))
+    const size_t page  = page_size();
+    const size_t start = t->offset + t->size*expert;
+    const size_t first = start & ~(page - 1);
+    const size_t last  = (start + t->size + page - 1) & ~(page - 1);
+    radvisory range = { (off_t) first, (int) (last - first) };
+    if (fcntl(t->file, F_RDADVISE, &range) != 0 && !disk->failed.exchange(true))
     {
         GGML_LOG_WARN("moe disk: could not read the model's file ahead: %s\n", strerror(errno));
     }
+    disk->n_read.fetch_add(1, std::memory_order_relaxed);
+    disk->n_bytes.fetch_add(last - first, std::memory_order_relaxed);
 }
 
-//Does the piece unless another thread has it
-static bool take(const ggml_moe_disk_tensor * t, int32_t expert)
+//Waits for the pages that are not there yet. Threads that start in different places share the work
+static void touch(const ggml_moe_disk_tensor * t, int32_t expert, int part, int parts)
 {
-    disk_layer * layer = t->layer;
-    std::atomic<uint8_t> & state = layer->state[t->index*layer->held.size() + expert];
-    uint8_t now = state.load(std::memory_order_acquire);
-    if (now >= PIECE_BUSY || !state.compare_exchange_strong(now, PIECE_BUSY, std::memory_order_acq_rel))
+    const volatile char * data = t->data + t->size*expert;
+    const size_t page = page_size();
+    const size_t n    = (t->size + page - 1)/page;
+    for (size_t i = 0; i < n; i++)
+    {
+        (void) data[(i + n*part/parts) % n*page];
+    }
+    (void) data[t->size - 1];
+}
+
+static std::atomic<uint8_t> & state_of(const ggml_moe_disk_tensor * t, int32_t expert)
+{
+    return t->layer->state[t->index*t->layer->held.size() + expert];
+}
+
+//Asks for the piece unless another thread did
+static void ask(ggml_moe_disk * disk, const ggml_moe_disk_tensor * t, int32_t expert)
+{
+    std::atomic<uint8_t> & state = state_of(t, expert);
+    uint8_t now = PIECE_READ;
+    if (state.compare_exchange_strong(now, PIECE_BUSY, std::memory_order_acq_rel))
+    {
+        ask_for(disk, t, expert);
+        state.store(PIECE_ASKED, std::memory_order_release);
+    }
+}
+
+static bool ask_next(ggml_moe_disk * disk, bool also_ahead, disk_piece * asked = nullptr)
+{
+    if (disk->n_queued.load(std::memory_order_acquire) == 0)
     {
         return false;
     }
-    fetch(layer->disk, t, expert, now == PIECE_LOOK);
-    state.store(PIECE_READY, std::memory_order_release);
-    return true;
-}
-
-static bool read_next(ggml_moe_disk * disk)
-{
-    const size_t i = disk->next.fetch_add(1, std::memory_order_relaxed);
-    if (i >= disk->pieces.size())
+    disk_piece piece;
     {
-        return false;
-    }
-    take(disk->pieces[i].tensor, disk->pieces[i].expert);
-    return true;
-}
-
-static void reader(ggml_moe_disk * disk)
-{
-    uint64_t done = 0;
-    std::unique_lock<std::mutex> hold(disk->lock);
-    while (true)
-    {
-        disk->work.wait(hold, [&] { return disk->stop || disk->round != done; });
-        if (disk->stop)
+        std::lock_guard<std::mutex> hold(disk->lock);
+        std::deque<disk_piece> & from = also_ahead && disk->now.empty() ? disk->ahead : disk->now;
+        if (from.empty())
         {
-            return;
+            return false;
         }
-        done = disk->round;
-        disk->reading++;
-        hold.unlock();
-        while (read_next(disk)) {}
-        hold.lock();
-        disk->reading--;
+        piece = from.front();
+        from.pop_front();
+        disk->n_queued.fetch_sub(1, std::memory_order_release);
+    }
+    ask(disk, piece.tensor, piece.expert);
+    if (asked)
+    {
+        *asked = piece;
+    }
+    return true;
+}
+
+static void arrived(const ggml_moe_disk_tensor * t, int32_t expert, int part, int parts)
+{
+    touch(t, expert, part, parts);
+    uint8_t now = PIECE_ASKED;
+    state_of(t, expert).compare_exchange_strong(now, PIECE_READY, std::memory_order_acq_rel);
+}
+
+static bool drop_next(ggml_moe_disk * disk)
+{
+    std::pair<disk_layer *, int32_t> next;
+    {
+        std::lock_guard<std::mutex> hold(disk->lock);
+        if (disk->gone.empty())
+        {
+            return false;
+        }
+        next = disk->gone.front();
+        disk->gone.pop_front();
+        disk->n_queued--;
+    }
+    drop(next.first, next.second);
+    return true;
+}
+
+//Asking macOS for a piece or dropping one takes a fifth of a millisecond, so this thread does it and not the ones with sums to do
+static void help(ggml_moe_disk * disk)
+{
+    std::deque<disk_piece> coming;
+    while (!disk->stop)
+    {
+        disk_piece piece;
+        if (coming.size() < 4 && ask_next(disk, true, &piece))
+        {
+            coming.push_back(piece);
+        }
+        else if (!coming.empty())
+        {
+            arrived(coming.front().tensor, coming.front().expert, 0, 1);
+            coming.pop_front();
+        }
+        else if (!drop_next(disk))
+        {
+            std::unique_lock<std::mutex> hold(disk->lock);
+            disk->asleep = true;
+            disk->work.wait(hold, [&] { return disk->stop || disk->n_queued > 0; });
+            disk->asleep = false;
+        }
     }
 }
 
-//Comes back holding the lock, with every reader idle. A product that was given up half way leaves its reads behind
-static std::unique_lock<std::mutex> finish_reading(ggml_moe_disk * disk)
+static void queue(ggml_moe_disk * disk, const std::vector<disk_piece> & pieces, bool guess)
 {
-    while (read_next(disk)) {}
-    std::unique_lock<std::mutex> hold(disk->lock);
-    while (disk->reading > 0)
+    std::lock_guard<std::mutex> hold(disk->lock);
+    for (auto it = disk->gone.begin(); it != disk->gone.end(); )
     {
-        hold.unlock();
-        std::this_thread::yield();
-        hold.lock();
+        const bool back = std::any_of(pieces.begin(), pieces.end(), [&](const disk_piece & p) { return p.tensor->layer == it->first && p.expert == it->second; });
+        it = back ? disk->gone.erase(it) : it + 1;
+        disk->n_queued -= back;
     }
-    disk->pieces.clear();
-    return hold;
+    std::deque<disk_piece> & to = guess ? disk->ahead : disk->now;
+    to.insert(to.end(), pieces.begin(), pieces.end());
+    disk->n_queued.fetch_add((int) pieces.size(), std::memory_order_release);
+    if (disk->asleep)
+    {
+        disk->work.notify_one();
+    }
 }
 
 void ggml_moe_disk_want(ggml_moe_disk_tensor * tensor, const int64_t * rows, int64_t n_rows)
@@ -360,7 +386,6 @@ void ggml_moe_disk_want(ggml_moe_disk_tensor * tensor, const int64_t * rows, int
     layer->ready = ((1u << layer->tensors.size()) - 1) & ~bit;
 
     watch_memory(disk);
-    const std::unique_lock<std::mutex> hold = finish_reading(disk);
 
     const int32_t n_expert = (int32_t) layer->held.size();
     const bool    prompt   = n_rows >= MANY_ROWS;
@@ -372,13 +397,17 @@ void ggml_moe_disk_want(ggml_moe_disk_tensor * tensor, const int64_t * rows, int
     }
 
     layer->turn.clear();
-    std::vector<int32_t> missing;
+    std::vector<int32_t> coming, missing;
     for (int32_t i = 0; i < n_expert; i++)
     {
+        const bool early = layer->guessed[i] == 1;
         if (rows[i] == 0)
         {
+            layer->guessed[i] = early ? 2 : layer->guessed[i];
             continue;
         }
+        layer->guessed[i] = 0;
+        disk->n_right += early;
         const bool held = layer->held[i];
         disk->n_picked++;
         //A long prompt must not push out the experts that are used all the time
@@ -394,37 +423,131 @@ void ggml_moe_disk_want(ggml_moe_disk_tensor * tensor, const int64_t * rows, int
         {
             disk->order.splice(disk->order.begin(), disk->order, layer->place[i]);
         }
-        (held ? layer->turn : missing).push_back(i);
+        (early ? coming : held ? layer->turn : missing).push_back(i);
         for (const auto & t : layer->tensors)
         {
-            layer->state[t->index*n_expert + i].store(held ? PIECE_LOOK : PIECE_READ, std::memory_order_relaxed);
+            if (!early)
+            {
+                state_of(t.get(), i).store(held ? PIECE_LOOK : PIECE_READ, std::memory_order_relaxed);
+            }
+        }
+    }
+    //macOS seldom takes back what is in use, so one expert stands for the rest until it does
+    if (!layer->turn.empty() && disk->careful == 0)
+    {
+        const int32_t i = layer->turn[disk->sample++ % layer->turn.size()];
+        const ggml_moe_disk_tensor * t = layer->tensors[disk->sample % layer->tensors.size()].get();
+        disk->careful = in_memory((uintptr_t) t->data + t->size*i + t->size/2) ? 0 : N_CAREFUL;
+    }
+    if (disk->careful > 0)
+    {
+        disk->careful--;
+    }
+    else
+    {
+        for (const auto & t : layer->tensors)
+        {
+            for (const int32_t i : layer->turn)
+            {
+                state_of(t.get(), i).store(PIECE_READY, std::memory_order_relaxed);
+            }
         }
     }
     make_room(disk, layer, rows);
+    layer->turn.insert(layer->turn.end(), coming.begin(), coming.end());
 
-    if (!missing.empty())
+    layer->turn.insert(layer->turn.end(), missing.begin(), missing.end());
+
+    //A piece that was guessed and is still in the queue moves up
+    std::vector<disk_piece> pieces;
+    const size_t n = layer->tensors.size();
+    for (size_t k = 0; k < n; k++)
     {
-        layer->turn.insert(layer->turn.end(), missing.begin(), missing.end());
-        const size_t n = layer->tensors.size();
-        for (size_t k = 0; k < n; k++)
+        const ggml_moe_disk_tensor * t = layer->tensors[(tensor->index + k) % n].get();
+        for (const int32_t i : coming)
         {
-            for (const int32_t i : missing)
+            if (state_of(t, i).load(std::memory_order_relaxed) == PIECE_READ)
             {
-                disk->pieces.push_back({ layer->tensors[(tensor->index + k) % n].get(), i });
+                pieces.push_back({ t, i });
             }
         }
-        disk->next.store(0, std::memory_order_relaxed);
-        disk->round++;
-        disk->work.notify_all();
+        for (const int32_t i : missing)
+        {
+            pieces.push_back({ t, i });
+        }
+    }
+    {
+        std::lock_guard<std::mutex> hold(disk->lock);
+        for (auto it = disk->ahead.begin(); it != disk->ahead.end(); )
+        {
+            const bool here = it->tensor->layer == layer;
+            it = here ? disk->ahead.erase(it) : it + 1;
+            disk->n_queued -= here;
+        }
+        disk->n_queued -= (int) disk->now.size(); //Left by a product that was given up half way
+        disk->now.clear();
+    }
+    if (!pieces.empty())
+    {
+        queue(disk, pieces, false);
     }
 
     const int64_t now = ggml_time_us();
     if (now - disk->reported > REPORT_US)
     {
         disk->reported = now;
-        GGML_LOG_INFO("moe disk: %llu of %llu experts read, %llu pieces read again, %.1f GB, waited %.1f s, keeping %zu of %zu MiB\n",
+        GGML_LOG_INFO("moe disk: %llu of %llu experts read, %llu pieces read again, %.1f GB, waited %.1f s, keeping %zu of %zu MiB, %llu of %llu guesses right\n",
             (unsigned long long) disk->n_missed, (unsigned long long) disk->n_picked, (unsigned long long) disk->n_lost.load(),
-            disk->n_bytes.load()/1e9, disk->us_waited.load()/1e6, disk->total/1024/1024, disk->budget/1024/1024);
+            disk->n_bytes.load()/1e9, disk->us_waited.load()/1e6, disk->total/1024/1024, disk->budget/1024/1024, (unsigned long long) disk->n_right, (unsigned long long) disk->n_guessed);
+    }
+}
+
+void ggml_moe_disk_guess(const void * data, const int32_t * experts, int64_t n)
+{
+    ggml_moe_disk_tensor * tensor = ggml_moe_disk_find(data);
+    if (tensor == nullptr)
+    {
+        return;
+    }
+    disk_layer    * layer = tensor->layer;
+    ggml_moe_disk * disk  = layer->disk;
+    for (size_t i = 0; i < layer->held.size(); i++)
+    {
+        if (layer->guessed[i] == 2)
+        {
+            layer->guessed[i] = 0;
+            if (layer->held[i])
+            {
+                disk->order.splice(disk->order.end(), disk->order, layer->place[i]);
+            }
+        }
+    }
+    std::vector<int32_t> missing;
+    for (int64_t k = 0; k < n; k++)
+    {
+        const int32_t i = experts[k];
+        if (i >= 0 && i < (int32_t) layer->held.size() && !layer->held[i])
+        {
+            disk->total += layer->size;
+            layer->held[i]    = 1;
+            layer->guessed[i] = 1;
+            layer->place[i]   = disk->order.insert(disk->order.begin(), { layer, i });
+            disk->n_guessed++;
+            missing.push_back(i);
+        }
+    }
+    std::vector<disk_piece> pieces;
+    for (const int32_t i : missing)
+    {
+        for (const auto & t : layer->tensors)
+        {
+            state_of(t.get(), i).store(PIECE_READ, std::memory_order_relaxed);
+            pieces.push_back({ t.get(), i });
+        }
+    }
+    if (!pieces.empty())
+    {
+        queue(disk, pieces, true);
     }
 }
 
@@ -434,25 +557,46 @@ int32_t ggml_moe_disk_turn(const ggml_moe_disk_tensor * tensor, int32_t i)
     return i < (int32_t) layer->turn.size() ? layer->turn[i] : -1;
 }
 
-void ggml_moe_disk_wait(ggml_moe_disk_tensor * tensor, int32_t expert, bool first)
+void ggml_moe_disk_wait(ggml_moe_disk_tensor * tensor, int32_t expert, int ith, int nth)
 {
-    disk_layer * layer = tensor->layer;
-    const std::atomic<uint8_t> & state = layer->state[tensor->index*layer->held.size() + expert];
-    if (state.load(std::memory_order_acquire) == PIECE_READY || take(tensor, expert))
+    ggml_moe_disk * disk = tensor->layer->disk;
+    std::atomic<uint8_t> & state = state_of(tensor, expert);
+    if (state.load(std::memory_order_acquire) == PIECE_READY)
     {
         return;
     }
     const int64_t from = ggml_time_us();
-    while (state.load(std::memory_order_acquire) != PIECE_READY)
+    while (true)
     {
-        if (!read_next(layer->disk))
+        uint8_t now = state.load(std::memory_order_acquire);
+        if (now == PIECE_READY)
+        {
+            break;
+        }
+        if (now == PIECE_READ)
+        {
+            ask(disk, tensor, expert);
+        }
+        else if (now == PIECE_LOOK)
+        {
+            const bool here = in_memory((uintptr_t) tensor->data + tensor->size*expert + tensor->size/2);
+            if (state.compare_exchange_strong(now, here ? PIECE_ASKED : PIECE_READ, std::memory_order_acq_rel) && !here)
+            {
+                disk->n_lost.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        else if (now == PIECE_ASKED)
+        {
+            arrived(tensor, expert, ith, nth);
+        }
+        else if (!ask_next(disk, false))
         {
             std::this_thread::yield();
         }
     }
-    if (first)
+    if (ith == 0)
     {
-        layer->disk->us_waited.fetch_add(ggml_time_us() - from, std::memory_order_relaxed);
+        disk->us_waited.fetch_add(ggml_time_us() - from, std::memory_order_relaxed);
     }
 }
 
@@ -463,10 +607,7 @@ ggml_moe_disk_t ggml_moe_disk_new(size_t budget)
     disk->budget   = budget;
     disk->least    = budget/4;
     disk->swapouts = count_swapouts();
-    for (int i = 0; i < N_READERS; i++)
-    {
-        disk->readers.emplace_back(reader, disk);
-    }
+    disk->helper = std::thread(help, disk);
     return disk;
 }
 
@@ -494,6 +635,7 @@ bool ggml_moe_disk_add(ggml_moe_disk_t disk, int layer, const struct ggml_tensor
     if (l->tensors.empty())
     {
         l->held.assign(n_expert, 0);
+        l->guessed.assign(n_expert, 0);
         l->place.resize(n_expert);
     }
     GGML_ASSERT(l->held.size() == n_expert && l->tensors.size() < 31);
@@ -505,6 +647,7 @@ bool ggml_moe_disk_add(ggml_moe_disk_t disk, int layer, const struct ggml_tensor
 
     std::lock_guard<std::mutex> hold(registry_lock);
     registry[tensor->data] = t;
+    registry_version.fetch_add(1, std::memory_order_release);
     n_registered.fetch_add(1);
     return true;
 }
@@ -528,12 +671,9 @@ void ggml_moe_disk_free(ggml_moe_disk_t disk)
     {
         std::lock_guard<std::mutex> hold(disk->lock);
         disk->stop = true;
-        disk->work.notify_all();
+        disk->work.notify_one();
     }
-    for (std::thread & t : disk->readers)
-    {
-        t.join();
-    }
+    disk->helper.join();
     {
         std::lock_guard<std::mutex> hold(registry_lock);
         for (const auto & l : disk->layers)
@@ -541,6 +681,7 @@ void ggml_moe_disk_free(ggml_moe_disk_t disk)
             for (const auto & t : l->tensors)
             {
                 registry.erase(t->data);
+                registry_version.fetch_add(1, std::memory_order_release);
                 n_registered.fetch_sub(1);
                 close(t->file);
             }
@@ -554,7 +695,8 @@ void ggml_moe_disk_free(ggml_moe_disk_t disk)
 ggml_moe_disk_tensor * ggml_moe_disk_find(const void *) { return nullptr; }
 void ggml_moe_disk_want(ggml_moe_disk_tensor *, const int64_t *, int64_t) {}
 int32_t ggml_moe_disk_turn(const ggml_moe_disk_tensor *, int32_t) { return -1; }
-void ggml_moe_disk_wait(ggml_moe_disk_tensor *, int32_t, bool) {}
+void ggml_moe_disk_wait(ggml_moe_disk_tensor *, int32_t, int, int) {}
+void ggml_moe_disk_guess(const void *, const int32_t *, int64_t) {}
 ggml_moe_disk_t ggml_moe_disk_new(size_t) { return nullptr; }
 bool ggml_moe_disk_add(ggml_moe_disk_t, int, const struct ggml_tensor *, const char *, size_t) { return false; }
 void ggml_moe_disk_get_stats(ggml_moe_disk_t, struct ggml_moe_disk_stats *) {}
