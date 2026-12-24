@@ -1,5 +1,6 @@
 #include "moe-disk.h"
 
+#include "file-guard.h"
 #include "ggml-cpu.h"
 #include "ggml-impl.h"
 
@@ -82,6 +83,7 @@ struct ggml_moe_disk
     size_t total  = 0;
 
     std::vector<std::pair<std::string, int>> files;
+    std::vector<const void *> guarded;
     std::vector<std::unique_ptr<disk_layer>> layers;
     std::list<std::pair<disk_layer *, int32_t>> order; //Next to go is last
 
@@ -374,7 +376,7 @@ static void queue(ggml_moe_disk * disk, const std::vector<disk_piece> & pieces, 
     }
 }
 
-//Not so after a reply that was stopped half way. An expert left out of the turns would be left out of the sum
+//Always so when one graph runs at a time, but an expert left out of the turns would be left out of the sum
 static bool same_experts(const disk_layer * layer, const int64_t * rows)
 {
     const int32_t n_expert = (int32_t) layer->held.size();
@@ -647,7 +649,8 @@ static int open_once(ggml_moe_disk * disk, const char * path)
 
 bool ggml_moe_disk_add(ggml_moe_disk_t disk, int layer, const struct ggml_tensor * tensor, const char * path, size_t offset)
 {
-    if (tensor->data == nullptr || tensor->ne[3] != 1 || layer < 0)
+    //A few models use the same experts in more than one layer
+    if (tensor->data == nullptr || tensor->ne[3] != 1 || layer < 0 || ggml_moe_disk_find(tensor->data) != nullptr)
     {
         return false;
     }
@@ -687,6 +690,12 @@ bool ggml_moe_disk_add(ggml_moe_disk_t disk, int layer, const struct ggml_tensor
     return true;
 }
 
+void ggml_moe_disk_guard(ggml_moe_disk_t disk, const void * data, size_t size)
+{
+    disk->guarded.push_back(data);
+    ggml_file_guard_add(data, size);
+}
+
 void ggml_moe_disk_get_stats(ggml_moe_disk_t disk, struct ggml_moe_disk_stats * stats)
 {
     stats->picked = disk->n_picked;
@@ -721,6 +730,10 @@ void ggml_moe_disk_free(ggml_moe_disk_t disk)
             }
         }
     }
+    for (const void * data : disk->guarded)
+    {
+        ggml_file_guard_remove(data);
+    }
     for (const auto & file : disk->files)
     {
         close(file.second);
@@ -737,6 +750,7 @@ void ggml_moe_disk_wait(ggml_moe_disk_tensor *, int32_t, int, int) {}
 void ggml_moe_disk_guess(const void *, const int32_t *, int64_t) {}
 ggml_moe_disk_t ggml_moe_disk_new(size_t) { return nullptr; }
 bool ggml_moe_disk_add(ggml_moe_disk_t, int, const struct ggml_tensor *, const char *, size_t) { return false; }
+void ggml_moe_disk_guard(ggml_moe_disk_t, const void *, size_t) {}
 void ggml_moe_disk_get_stats(ggml_moe_disk_t, struct ggml_moe_disk_stats *) {}
 void ggml_moe_disk_free(ggml_moe_disk_t) {}
 
