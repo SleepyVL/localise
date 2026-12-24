@@ -131,11 +131,16 @@ static void test(ggml_type type, size_t skew)
         check(ggml_moe_disk_add(experts, i/3, t, path, offsets[i]), "adding a tensor");
     }
 
+    const char * most = getenv("TEST_THREADS"); //To leave a Mac in use alone
+    const int n_threads = most ? atoi(most) : 7;
+
+    const int n_steps = most ? 100 : 400;
+
     int n_wrong = 0;
-    for (int step = 0; step < 400; step++)
+    for (int step = 0; step < n_steps; step++)
     {
         const int n_tokens = step % 20 == 0 ? 96 : 1 + (int) (random() % 5);
-        ggml_backend_cpu_set_n_threads(backend.get(), 1 + step % 7);
+        ggml_backend_cpu_set_n_threads(backend.get(), 1 + step % n_threads);
         std::vector<float> input(N_EMBD*n_tokens);
         for (float & n : input)
         {
@@ -158,6 +163,11 @@ static void test(ggml_type type, size_t skew)
             guesses.push_back(random() % N_EXPERT);
         }
         ggml_moe_disk_guess(disk.down[step % 3 == 0 ? random() % N_LAYER : il]->data, guesses.data(), guesses.size());
+        for (int32_t & g : guesses)
+        {
+            g = random() % N_EXPERT;
+        }
+        ggml_moe_disk_guess_next(disk.down[(il + 1 + step % 2) % N_LAYER]->data, guesses.data(), 4);
         const std::vector<float> got  = run(backend.get(), disk,   il, input, picks, n_tokens);
         n_wrong += memcmp(want.data(), got.data(), want.size()*sizeof(float)) != 0;
     }
@@ -188,7 +198,10 @@ int main()
         printf("%s readers\n", readers);
         test(GGML_TYPE_Q4_K, 0);
         test(GGML_TYPE_Q5_K, 4096 + 32);
-        test(GGML_TYPE_F32,  16384*3 + 64);
+        if (!getenv("TEST_THREADS"))
+        {
+            test(GGML_TYPE_F32, 16384*3 + 64);
+        }
     }
     printf(n_bad ? "%d checks failed\n" : "every check passed\n", n_bad);
     return n_bad ? 1 : 0;

@@ -122,6 +122,7 @@ struct ggml_moe_disk
     std::vector<std::thread> readers;
     std::list<disk_pool>     pools;
     int                      n_reading = 0;
+    std::deque<disk_piece>   later; //Guesses that wait until the next product has asked for its own
     std::atomic<bool>        stop{false};
 
     int      careful  = 0; //Products to go in which every expert is looked for
@@ -640,6 +641,11 @@ static void hold_expert(ggml_moe_disk * disk, disk_layer * layer, int32_t expert
     }
 }
 
+static bool started(const disk_layer * layer, int32_t expert)
+{
+    return std::any_of(layer->tensors.begin(), layer->tensors.end(), [&](const auto & t) { return state_of(t.get(), expert).load(std::memory_order_relaxed) != PIECE_READ; });
+}
+
 static void want_places(ggml_moe_disk_tensor * tensor, const int64_t * rows, int64_t n_rows)
 {
     disk_layer    * layer = tensor->layer;
@@ -665,6 +671,10 @@ static void want_places(ggml_moe_disk_tensor * tensor, const int64_t * rows, int
         if (rows[i] == 0)
         {
             layer->guessed[i] = early ? 2 : layer->guessed[i];
+            if (early && !started(layer, i))
+            {
+                layer->pool->empty.push_back(let_go(disk, layer->place[i]));
+            }
             continue;
         }
         layer->guessed[i] = 0;
@@ -711,7 +721,10 @@ static void want_places(ggml_moe_disk_tensor * tensor, const int64_t * rows, int
     }
     layer->turn.insert(layer->turn.end(), coming.begin(), coming.end());
     layer->turn.insert(layer->turn.end(), missing.begin(), missing.end());
-    const bool work = !disk->now.empty();
+    disk->ahead.insert(disk->ahead.end(), disk->later.begin(), disk->later.end());
+    disk->n_queued += (int) disk->later.size();
+    disk->later.clear();
+    const bool work = disk->n_queued > 0;
     hold.unlock();
     if (work)
     {
@@ -719,7 +732,7 @@ static void want_places(ggml_moe_disk_tensor * tensor, const int64_t * rows, int
     }
 }
 
-static void guess_places(disk_layer * layer, const int32_t * experts, int64_t n)
+static void guess_places(disk_layer * layer, const int32_t * experts, int64_t n, bool later)
 {
     ggml_moe_disk * disk = layer->disk;
     std::unique_lock<std::mutex> hold(disk->lock);
@@ -754,10 +767,10 @@ static void guess_places(disk_layer * layer, const int32_t * experts, int64_t n)
         PROFILE(ggml_disk_profile_count(0, 0, 1, 0, 0);)
         for (const auto & t : layer->tensors)
         {
-            disk->ahead.push_back({ t.get(), i });
-            disk->n_queued++;
+            (later ? disk->later : disk->ahead).push_back({ t.get(), i });
+            disk->n_queued += !later;
         }
-        work = true;
+        work = !later;
     }
     hold.unlock();
     if (work)
@@ -936,7 +949,7 @@ void ggml_moe_disk_want(ggml_moe_disk_tensor * tensor, const int64_t * rows, int
     report(disk);
 }
 
-void ggml_moe_disk_guess(const void * data, const int32_t * experts, int64_t n)
+static void guess(const void * data, const int32_t * experts, int64_t n, bool later)
 {
     ggml_moe_disk_tensor * tensor = ggml_moe_disk_find(data);
     if (tensor == nullptr)
@@ -947,7 +960,7 @@ void ggml_moe_disk_guess(const void * data, const int32_t * experts, int64_t n)
     ggml_moe_disk * disk  = layer->disk;
     if (disk->n_readers > 0)
     {
-        guess_places(layer, experts, n);
+        guess_places(layer, experts, n, later);
         return;
     }
     for (size_t i = 0; i < layer->held.size(); i++)
@@ -989,6 +1002,16 @@ void ggml_moe_disk_guess(const void * data, const int32_t * experts, int64_t n)
     {
         queue(disk, pieces, true);
     }
+}
+
+void ggml_moe_disk_guess(const void * data, const int32_t * experts, int64_t n)
+{
+    guess(data, experts, n, false);
+}
+
+void ggml_moe_disk_guess_next(const void * data, const int32_t * experts, int64_t n)
+{
+    guess(data, experts, n, true);
 }
 
 int32_t ggml_moe_disk_turn(const ggml_moe_disk_tensor * tensor, int32_t i)
@@ -1082,6 +1105,8 @@ bool ggml_moe_disk_add(ggml_moe_disk_t disk, int layer, const struct ggml_tensor
     {
         return false;
     }
+    //So that every measurement starts with none of the experts in the file cache
+    PROFILE(msync((void *) ((uintptr_t) tensor->data & ~(page_size() - 1)), ggml_nbytes(tensor), MS_SYNC | MS_INVALIDATE);)
     const int file = open(path, O_RDONLY);
     if (file < 0)
     {
@@ -1178,6 +1203,7 @@ int32_t ggml_moe_disk_turn(const ggml_moe_disk_tensor *, int32_t) { return -1; }
 const char * ggml_moe_disk_data(const ggml_moe_disk_tensor *, int32_t) { return nullptr; }
 void ggml_moe_disk_wait(ggml_moe_disk_tensor *, int32_t, int, int) {}
 void ggml_moe_disk_guess(const void *, const int32_t *, int64_t) {}
+void ggml_moe_disk_guess_next(const void *, const int32_t *, int64_t) {}
 ggml_moe_disk_t ggml_moe_disk_new(size_t) { return nullptr; }
 bool ggml_moe_disk_add(ggml_moe_disk_t, int, const struct ggml_tensor *, const char *, size_t) { return false; }
 void ggml_moe_disk_get_stats(ggml_moe_disk_t, struct ggml_moe_disk_stats *) {}
