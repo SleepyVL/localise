@@ -2223,9 +2223,6 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             if (pimpl->moe_disk) {
                 ggml_moe_disk_guard(pimpl->moe_disk.get(), pimpl->mappings.back()->addr(), pimpl->mappings.back()->size());
             }
-            if (pimpl->moe_disk) {
-                ggml_moe_disk_guard(pimpl->moe_disk.get(), pimpl->mappings.back()->addr(), pimpl->mappings.back()->size());
-            }
         }
     }
 
