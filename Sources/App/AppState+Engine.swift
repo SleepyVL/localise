@@ -358,6 +358,14 @@ extension AppState
             return
         }
 
+        //What fits depends on what the engine can do, and straight after opening the app it may not have answered yet
+        if engineCapabilities == .unknown, main == engine
+        {
+            let capabilities = await Task.detached { EngineProcess.probe(main) }.value
+            guard asked == loadNumber else { return }
+            apply(capabilities, for: main)
+        }
+
         //Read again in case the file changed. In the background, the disk may be slow
         let url = model.url
         let read = await Task.detached(priority: .userInitiated)

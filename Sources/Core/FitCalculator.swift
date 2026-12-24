@@ -45,7 +45,8 @@ enum FitNumbers
     static let LONG_CONTEXT_TEXT = "A context this long takes graphics memory that the experts would use, so replies are slower than at 16,384. Reading a very long chat for the first time can take many minutes."
     static let LAYERING_RULE = "A layer count or expert placement set by hand takes over from the layering. Choosing a layering puts both back on Auto."
     //Reading experts from the SSD, measured on a MacBook Air M4 with 16 GB
-    static let DISK_SHARE_PERCENT: UInt64 = 60 //Above this macOS starts taking the experts back
+    static let DISK_SHARE_PERCENT: UInt64 = 70 //Above this macOS starts taking the experts back
+    static let DISK_KEPT_PERCENT: UInt64 = 40 //Keeping half of the memory was slower than this
     static let DISK_LEAST_BYTES: UInt64 = 2048 * MEGABYTE
     static let DISK_LEAST_PART: UInt64 = 5 //Keeping less than a fifth was never tried
     static let DISK_READING_STEP = 2048
@@ -526,7 +527,7 @@ enum FitCalculator
         let used = info.sharedRead + estimate.contextBytes + working + FitNumbers.HOST_OVERHEAD_BYTES + budget.setAsideBytes
         let limit = min(budget.ramBytes / 100 * FitNumbers.DISK_SHARE_PERCENT, budget.gpuBytes)
         let least = max(FitNumbers.DISK_LEAST_BYTES, experts / FitNumbers.DISK_LEAST_PART)
-        let kept = min(limit > used ? limit - used : 0, experts) / MemoryBudget.MEGABYTE * MemoryBudget.MEGABYTE
+        let kept = min(limit > used ? limit - used : 0, experts, budget.ramBytes / 100 * FitNumbers.DISK_KEPT_PERCENT) / MemoryBudget.MEGABYTE * MemoryBudget.MEGABYTE
 
         estimate.strategy = .fromDisk
         estimate.keptBytes = kept

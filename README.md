@@ -25,8 +25,13 @@ It is the same model file both times. Nothing is cut out of the model to make it
 Macs.
 
 On Macs with Apple silicon it can also run a model like that when it is bigger than the Mac's memory. It keeps the busiest
-experts in memory and reads the others from the SSD as they are needed. A MacBook Air M4 with 16 GB of memory writes about
-13 tokens a second with Qwen4 35B A3B, a 35 GB model.
+experts in memory and reads the others from the SSD as they are needed. Here is a 35 GB model on a Mac with 16 GB:
+
+| Qwen4 35B A3B on a MacBook Air M4 with 16 GB of memory | Tokens a second |
+| --- | --- |
+| The usual way | about 5 to 6 |
+| Localise | about 12 to 14 |
+| Localise, just after reading a text of 1,500 words | about 10 |
 
 The other aim is that anyone can use it. Localise suggests models that suit your Mac, tells you how well each one will
 run before you download it, and keeps your chats on your Mac.
@@ -118,7 +123,7 @@ On a Mac with Apple silicon, a mixture-of-experts model that does not fit in mem
 settings say so before you open it. This has been tried with Qwen4 35B A3B only.
 
 - **It is easy on the SSD.** SSDs wear from being written to, and the model's file is only read. In the tests on the
-  MacBook Air, everything the whole Mac wrote during a run came to about 5 to 100 MB, and nothing was swapped to the SSD
+  MacBook Air, everything the whole Mac wrote during a run came to about 5 to 200 MB, and nothing was swapped to the SSD
   unless another program was made to take nearly all the memory.
 - **It gives memory back.** When other apps need the memory it keeps fewer experts, and replies get slower until there is
   room again.
