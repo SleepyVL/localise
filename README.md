@@ -30,8 +30,8 @@ experts in memory and reads the others from the SSD as they are needed. Here is 
 | Qwen4 35B A3B on a MacBook Air M4 with 16 GB of memory | Tokens a second |
 | --- | --- |
 | The usual way | about 5 to 6 |
-| Localise | TODO-SPEED |
-| Localise, just after reading a text of 1,500 words | TODO-SPEED |
+| Localise | about 13 to 15 |
+| Localise, just after reading a text of 2,700 words | about 11 |
 
 That was made for Qwen4 first. It now works with many other kinds of mixture-of-experts model too: see
 [Models bigger than the memory](#models-bigger-than-the-memory).
@@ -148,8 +148,9 @@ What to expect, from the tests with Qwen4 35B A3B on the MacBook Air unless it s
   better). While it writes it also guesses up to two tokens ahead and
   checks them together, which can change the wording of a reply, as it does for any model that drafts. Models without a
   drafting block do not do this.
-- **Long messages take a while to read.** With Qwen4 the graphics chip reads TODO-READ tokens a second. Other kinds, and Qwen4
-  with its picture file, are read by the processor, at about 50 tokens a second on that Mac.
+- **Long messages take a while to read.** With Qwen4 the graphics chip reads about 180 tokens a second, so the reply to a
+  text of 2,700 words began after 22 seconds. Other kinds, and Qwen4 with its picture file, are read by the processor, at
+  about 50 tokens a second on that Mac.
 - **It still needs some memory**: for the chat, the parts that every word uses, and at least an eighth of the experts. A Mac
   with 8 GB is too small for Qwen4 35B A3B this way.
 
