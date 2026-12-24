@@ -21,6 +21,7 @@
 #include <vector>
 
 #include <sys/stat.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 static const int N_VOCAB  = 96;
@@ -266,12 +267,34 @@ struct recipe
     int       n_files  = 1;
 };
 
+static int n_joined = 0; //Tensors of the last model that hold gate and up in one
+
 //The engine is asked for a model without a file, and says which tensors it wants
 static std::vector<std::string> make_model(const family & f, const recipe & r, const std::string & folder)
 {
     gguf_context_ptr wanted(gguf_init_empty());
     gguf_set_val_str(wanted.get(), "general.architecture", f.arch);
-    gguf_set_val_str(wanted.get(), "tokenizer.ggml.model", "none");
+    //Each word is one letter, so the server can be tried with these models too (-k keeps them)
+    std::vector<std::string>  words;
+    std::vector<const char *> texts;
+    std::vector<int32_t>      kinds(N_VOCAB, 1);
+    for (int i = 0; i < N_VOCAB; i++)
+    {
+        words.push_back(i < 94 ? std::string(1, (char) ('!' + i)) : i == 94 ? "\u0120" : "<end>");
+    }
+    for (const auto & w : words)
+    {
+        texts.push_back(w.c_str());
+    }
+    kinds.back() = 3;
+    const char * merge = "a b";
+    gguf_set_val_str(wanted.get(), "tokenizer.ggml.model", "gpt2");
+    gguf_set_val_str(wanted.get(), "tokenizer.ggml.pre", "default");
+    gguf_set_arr_str (wanted.get(), "tokenizer.ggml.tokens", texts.data(), texts.size());
+    gguf_set_arr_str (wanted.get(), "tokenizer.ggml.merges", &merge, 1);
+    gguf_set_arr_data(wanted.get(), "tokenizer.ggml.token_type", GGUF_TYPE_INT32, kinds.data(), kinds.size());
+    gguf_set_val_u32(wanted.get(), "tokenizer.ggml.eos_token_id", N_VOCAB - 1);
+    gguf_set_val_u32(wanted.get(), "tokenizer.ggml.bos_token_id", N_VOCAB - 1);
     set_key(wanted.get(), std::string(f.arch) + ".block_count", f.draft ? "4" : "3");
     set_keys(wanted.get(), f.arch, f.keys); //For the number of layers
     set_keys(wanted.get(), f.arch, COMMON);
@@ -318,6 +341,7 @@ static std::vector<std::string> make_model(const family & f, const recipe & r, c
             return s.name.find("attn_k.weight") != std::string::npos || s.name.find("attn_v.weight") != std::string::npos;
         }), shapes.end());
     }
+    n_joined = std::count_if(shapes.begin(), shapes.end(), [](const shape & s) { return s.name.find("ffn_gate_up_exps") != std::string::npos; });
     if (!r.merged)
     {
         std::vector<shape> apart;
@@ -557,7 +581,11 @@ static void compare(const std::string & name, const family & f, const recipe & r
     size_t n_layers = 0;
     const size_t all = expert_bytes(paths, n_layers);
     const result plain = run(paths[0], 0, f.draft);
-    if (!plain.loaded)
+    if (!plain.loaded && !r.merged && last_error().find("ffn_gate_up_exps") != std::string::npos)
+    {
+        printf("%-28s not a form this kind comes in\n", name.c_str());
+    }
+    else if (!plain.loaded)
     {
         fail(name, "does not run in the ordinary way: " + last_error());
     }
@@ -575,7 +603,7 @@ static void compare(const std::string & name, const family & f, const recipe & r
             char line[200];
             snprintf(line, sizeof(line), "%zu of %zu KiB kept: ", kept/1024, all/1024);
             if (!disk.loaded)                    { wrong = std::string(line) + "does not run: " + last_error(); }
-            else if (!logged("expert tensors are read"))    { wrong = std::string(line) + "the disk mode is not on"; }
+            else if (!logged("moe disk: on"))    { wrong = std::string(line) + "the disk mode is not on"; }
             else if (!logged("experts read"))    { wrong = std::string(line) + "no expert was asked for"; }
             else if (!same(plain.odds, disk.odds))     { wrong = std::string(line) + "other odds, by up to " + std::to_string(worst(plain.odds, disk.odds)); }
             else if (!same(plain.drafts, disk.drafts)) { wrong = std::string(line) + "other drafts, by up to " + std::to_string(worst(plain.drafts, disk.drafts)); }
@@ -617,6 +645,138 @@ static void test_types(const std::string & folder)
     }
 }
 
+static void check(const std::string & name, bool ok, const std::string & wrong)
+{
+    if (ok) { printf("%-28s as it should be\n", name.c_str()); }
+    else    { fail(name, wrong + ": " + last_error()); }
+    fflush(stdout);
+}
+
+static void test_dense(const std::string & folder)
+{
+    const auto paths = make_model({ "llama", "expert_count=0 expert_used_count=0" }, {}, folder);
+    const result plain = run(paths.at(0), 0, false);
+    const result disk  = run(paths.at(0), 1 << 20, false);
+    check("a model without experts", plain.loaded && disk.loaded && same(plain.odds, disk.odds) &&
+        logged("moe disk: off, the ordinary path is used: this model has no experts"), "other odds, or not said");
+    drop_files(paths);
+}
+
+//A program started from the Dock may have 256 files open
+static void test_few_files(const std::string & folder)
+{
+    const auto paths = make_model({ "qwen3moe", "block_count=40 expert_feed_forward_length=64" }, {}, folder);
+    const result plain = run(paths.at(0), 0, false);
+    rlimit normal;
+    getrlimit(RLIMIT_NOFILE, &normal);
+    rlimit few = normal;
+    few.rlim_cur = 32;
+    setrlimit(RLIMIT_NOFILE, &few);
+    const result disk = run(paths.at(0), 1 << 20, false);
+    setrlimit(RLIMIT_NOFILE, &normal);
+    check("120 tensors, 32 open files", disk.loaded && same(plain.odds, disk.odds) && logged("moe disk: on, 120 expert tensors of 40 layers"), "not all on the disk");
+    drop_files(paths);
+}
+
+static void test_file_goes(const std::string & folder)
+{
+    auto paths = make_model({ "qwen3moe", "" }, {}, folder);
+    const std::string path = paths.at(0);
+    const result plain = run(path, 0, false);
+
+    int asked = 0;
+    const result cut = run(path, 1, false, 2, [&](int i) { asked = i; if (i == 2) { truncate(path.c_str(), 1 << 16); } });
+    check("a file cut short", !cut.loaded && asked == 2 && logged("the model's file can no longer be read"), "it went on, or did not say so");
+
+    paths = make_model({ "qwen3moe", "" }, {}, folder);
+    const result again = run(path, 1, false, 2, [&](int i) { if (i == 2) { unlink(path.c_str()); } });
+    check("a file thrown away", again.loaded && same(plain.odds, again.odds), "other odds");
+}
+
+//Draft layers that the engine has no use for are refused, and the model runs as if it had none
+static void test_no_draft(const std::string & folder)
+{
+    for (const family & f : { family { "qwen3moe", "nextn_predict_layers=1", true }, family { "gpt-oss", "nextn_predict_layers=1", true },
+        family { "glm4moe", "block_count=5 nextn_predict_layers=2", true }, family { "qwen3moe", "", true } })
+    {
+        const auto paths = make_model(f, {}, folder);
+        const result with = run(paths.at(0), 1 << 20, true);
+        const bool   said = logged("drafting: off, the ordinary path is used: ");
+        const result none = run(paths.at(0), 1 << 20, false);
+        check(std::string("no drafts, ") + f.arch, !with.loaded && with.drafts.empty() && said && none.loaded &&
+            with.odds.size() == none.odds.size() && same(with.odds, none.odds), "it was not refused");
+        drop_files(paths);
+    }
+}
+
+//The next reply uses other experts than the one that was stopped, whichever sum that was in
+static void test_stopped(const std::string & folder)
+{
+    const auto paths = make_model({ "qwen3moe", "" }, {}, folder);
+    struct { int left = -1; int seen = 0; } stop;
+    const auto start = [&](size_t kept, llama_model *& model)
+    {
+        llama_model_params mparams = llama_model_default_params();
+        mparams.n_gpu_layers    = 0;
+        mparams.use_extra_bufts = false;
+        mparams.moe_disk_size   = kept;
+        model = llama_model_load_from_file(paths.at(0).c_str(), mparams);
+        llama_context_params cparams = llama_context_default_params();
+        cparams.n_ctx     = 64;
+        cparams.n_threads = cparams.n_threads_batch = 2;
+        cparams.abort_callback = [](void * data)
+        {
+            auto & s = *(decltype(stop) *) data;
+            s.seen++;
+            return s.left >= 0 && s.left-- == 0;
+        };
+        cparams.abort_callback_data = &stop;
+        return llama_init_from_model(model, cparams);
+    };
+    const auto one = [&](llama_context * ctx, int token, std::vector<float> & odds)
+    {
+        llama_memory_clear(llama_get_memory(ctx), true);
+        llama_token id = token;
+        const bool ok = llama_decode(ctx, llama_batch_get_one(&id, 1)) == 0;
+        const float * logits = ok ? llama_get_logits_ith(ctx, 0) : nullptr;
+        odds.assign(logits, logits ? logits + N_VOCAB : logits);
+        return ok;
+    };
+    llama_model * plain_model = nullptr;
+    llama_model * disk_model  = nullptr;
+    llama_context * plain = start(0, plain_model);
+    llama_context * disk  = start(1, disk_model);
+
+    std::vector<std::vector<float>> right(N_VOCAB);
+    for (int i = 0; i < N_VOCAB; i++)
+    {
+        one(plain, i, right[i]);
+    }
+    std::vector<float> odds;
+    stop.seen = 0;
+    one(disk, 0, odds);
+    const int n_sums = stop.seen;
+    int n_stopped = 0, n_other = 0;
+    for (int at = 0; at < n_sums; at++)
+    {
+        for (int k = 0; k < 4; k++)
+        {
+            stop.left  = at;
+            n_stopped += !one(disk, (at*4 + k) % N_VOCAB, odds);
+            stop.left  = -1;
+            const int next = (at*4 + k + 17) % N_VOCAB;
+            n_other += !one(disk, next, odds) || !same(right[next], odds);
+        }
+    }
+    check("replies stopped half way", n_stopped == 4*n_sums && n_other == 0, std::to_string(n_other) + " of " + std::to_string(4*n_sums) + " gave other odds, " +
+        std::to_string(n_stopped) + " stopped");
+    llama_free(plain);
+    llama_free(disk);
+    llama_model_free(plain_model);
+    llama_model_free(disk_model);
+    drop_files(paths);
+}
+
 int main(int argc, char ** argv)
 {
     std::vector<std::string> names;
@@ -647,8 +807,26 @@ int main(int argc, char ** argv)
             continue;
         }
         compare(f.arch, f, {}, folder, keep);
+        recipe r;
+        r.n_files = 3;
+        r.merged  = false;
+        if (n_joined > 0) //Older files have the two apart
+        {
+            compare(std::string(f.arch) + ", apart in 3 files", f, r, folder, keep);
+        }
     }
-    if (wanted("types")) { test_types(folder); }
+    if (wanted("types"))   { test_types(folder); }
+    if (wanted("odd"))
+    {
+        recipe r;
+        r.n_files = 3;
+        compare("qwen3moe in 3 files", find("qwen3moe"), r, folder, false);
+        test_dense(folder);
+        test_few_files(folder);
+        test_stopped(folder);
+        test_no_draft(folder);
+        test_file_goes(folder);
+    }
 
     if (!keep)
     {
