@@ -1403,9 +1403,24 @@ private:
                     return false;
                 }
 
-                if (ctx_dft == nullptr) {
+                // the draft layers in the model's own file only make it faster, so it does without them
+                if (ctx_dft == nullptr && !has_draft) {
+                    SRV_WRN("%s", "no drafting, the model runs in the ordinary way\n");
+                    auto & types = params_base.speculative.types;
+                    types.erase(std::remove(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP), types.end());
+                    if (types.empty()) {
+                        types.push_back(COMMON_SPECULATIVE_TYPE_NONE);
+                    }
+                } else if (ctx_dft == nullptr) {
                     SRV_ERR("%s", "failed to create MTP context\n");
                     return false;
+                }
+
+                //Without this it starts new threads for every graph, while those of the model still look for work
+                //LLAMA_DRAFT_OWN_THREADS=1: as before, for tests
+                if (!has_draft && llama_n_threads(ctx_dft) == llama_n_threads(ctx_tgt) &&
+                        llama_n_threads_batch(ctx_dft) == llama_n_threads_batch(ctx_tgt) && !getenv("LLAMA_DRAFT_OWN_THREADS")) {
+                    llama_init->share_threads(ctx_dft);
                 }
 
                 params_base.speculative.draft.ctx_tgt = ctx_tgt;

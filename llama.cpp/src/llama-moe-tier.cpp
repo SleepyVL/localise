@@ -319,7 +319,7 @@ std::shared_ptr<llama_moe_tier> llama_moe_tier::get(const llama_model & model, c
         p.layers.push_back(std::move(layer));
     }
     if (p.layers.empty()) {
-        LLAMA_LOG_WARN("moe tier: no layer can use it, it is off\n");
+        LLAMA_LOG_WARN("moe tier: off, the ordinary path is used: no layer has experts that it can compute\n");
         return nullptr;
     }
 
