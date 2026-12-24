@@ -568,18 +568,23 @@ enum FitCalculator
         let layout = layout(of: info)
         let all = max(info.offloadableLayers, 1)
         let experts = layout.totalExpertBytes > 0
+        //While reading a prompt the engine copies the processor's weights to the chip, one tensor at a time
+        let copied = layout.largestBytes > 0 ? layout.largestBytes : layout.blockBytes.max() ?? 0
         var estimate = self.estimate(info: info, contextLength: contextLength, gpuLayers: all, budget: apart, flashAttention: flashAttention, drafting: drafting)
         for left in 1..<max(all, 2)
         {
             estimate = self.estimate(info: info, contextLength: contextLength, gpuLayers: experts ? all : all - left, budget: apart,
                                      cpuExpertLayers: experts ? left : 0, flashAttention: flashAttention, drafting: drafting)
-            if estimate.gpuBytes <= apart.gpuBytes { break }
+            if estimate.gpuBytes + copied <= apart.gpuBytes { break }
         }
+        estimate.gpuBytes += copied
+        estimate.gpuWorkingBytes += copied
+        estimate.overheadBytes += copied
         let fits = estimate.gpuBytes <= apart.gpuBytes
         (estimate.unified, estimate.strategy) = (true, .mostlyOnChip)
         estimate.ramBytes += estimate.gpuBytes
         estimate.verdict = fits && estimate.ramBytes <= budget.sharedLimitBytes ? .partlyOnCPU : .tooBig
-        estimate.notes = ["This model is a little bigger than what the graphics chip may use, so the processor does a small part of the work. It takes most of this Mac's memory, so close other big apps while you use it."]
+        estimate.notes = ["With its chat this model needs more than the graphics chip may use, so the processor does part of the work. It takes most of this Mac's memory, so close other big apps while you use it."]
         return estimate
     }
 

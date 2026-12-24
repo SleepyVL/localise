@@ -59,6 +59,7 @@ struct GGUFLayout: Equatable
     var tensorCount = 0
     var hasDraftBlock = false //Many files name a drafting block in the header and leave its weights out
     var chunkExpertBytes: UInt64 = 0 //Part of expertBytes that is never read from the SSD
+    var largestBytes: UInt64 = 0 //The biggest single tensor of any layer
     var numbers: UInt64 = 0 //How many the weights hold, zero when not known
 
     var totalBytes: UInt64 { blockBytes.reduce(0, +) + inputBytes + perLayerTableBytes + outputBytes }
@@ -80,6 +81,7 @@ struct GGUFLayout: Equatable
     {
         tensorCount += 1
         self.numbers &+= numbers
+        if name.hasPrefix("blk.") { largestBytes = max(largestBytes, bytes) }
         if name.contains(".nextn.") { hasDraftBlock = true }
         let pieces = name.split(separator: ".")
         if pieces.count >= 3, pieces[0] == "blk", let block = Int(pieces[1]), block >= 0, block < 4096

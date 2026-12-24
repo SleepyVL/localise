@@ -54,7 +54,7 @@ enum DiscoverFit
                            detail: "This file is \(size), more than the \(ByteText.string(budget.gpuBytes)) of memory this Mac can give a model, so parts of it are read from the SSD as it goes. It works, but slower than a model that fits.")
         case .partlyOnCPU where mostly:
             return FileFit(verdict: verdict, label: "Mostly on the graphics chip",
-                           detail: "This file is \(size), close to or above the \(ByteText.string(budget.gpuBytes)) the graphics chip may use, so the processor does a small part. It takes most of this Mac's memory.")
+                           detail: "This file is \(size). With a chat it needs more than the \(ByteText.string(budget.gpuBytes)) the graphics chip may use, so the processor does part of the work. It takes most of this Mac's memory.")
         case .partlyOnCPU where experts:
             return FileFit(verdict: verdict, label: verdict.label,
                            detail: "This file is \(size), more than the \(ByteText.string(budget.gpuBytes)) the graphics card can give. Its shared layers go on the graphics card and its expert weights stay in ordinary memory, so it runs, but slower than a model that fits.")

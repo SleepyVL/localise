@@ -182,10 +182,10 @@ extension AppState
         if loaded != loadedModel { loadState = .loaded(loaded) }
     }
 
-    func learnSpeed(_ stats: MessageStats?)
+    func learnSpeed(_ message: ChatMessage)
     {
-        guard let stats, let loaded = loadedModel, let info = models.first(where: { $0.id == loaded.modelID })?.info else { return }
-        pastRuns.replied(loaded.estimate, tokens: stats.predictedTokens, speed: stats.tokensPerSecond,
+        guard let loaded = loadedModel, let info = models.first(where: { $0.id == loaded.modelID })?.info else { return }
+        pastRuns.replied(loaded.estimate, message,
                          expected: RunOutlook.tokensPerSecond(loaded.estimate, info: info, speed: memorySpeed), opening: loaded.pressed, key: runKey(info, id: loaded.modelID))
     }
 

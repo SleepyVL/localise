@@ -185,6 +185,14 @@ func runAnyModelTests()
         expectEqual([layout.totalExpertBytes, layout.chunkExpertBytes], [110, 10])
     }
 
+    func reply(_ tokens: Int, _ speed: Double, error: String? = nil) -> ChatMessage
+    {
+        var message = ChatMessage(role: .assistant)
+        message.stats = MessageStats(tokensPerSecond: speed, predictedTokens: tokens)
+        message.error = error
+        return message
+    }
+
     //One press of Open: the tries go on until one works, or none is left
     func press(_ info: GGUFInfo, _ mac: MadeUpMac, _ runs: inout PastRuns, date: Date = Date(), context: Int? = nil, failure: PastRun.Failure = .memory,
                works: (LoadEstimate) -> Bool) throws -> [LoadEstimate]
@@ -348,13 +356,14 @@ func runAnyModelTests()
                 info.past = runs.runs("a")
                 expectEqual(short(try plan(info, mac)), short(first), "opening \(opening)")
                 var failed = PastRun(first, failure: failure, date: Date().addingTimeInterval(Double(opening)))
+                runs.replied(first, reply(40, 20, error: "Compute error."), expected: 20, key: "a") //Broke off after a few words
                 failed.replying = true
                 runs.failed(failed, key: "a")
             }
             info.past = runs.runs("a")
             let next = try plan(info, mac)
             expect(next.verdict != .tooBig && (failure == .graphics ? next.strategy.nothingOnCard : next.asked < first.asked || next.way != first.way), "\(next.way) \(next.contextLength)")
-            runs.replied(first, tokens: 3, speed: 20, expected: 20, key: "a")
+            runs.replied(first, reply(3, 20), expected: 20, key: "a")
             expect(runs.runs("a").allSatisfy { $0.failure == nil }, "a finished reply clears it")
         }
     }
@@ -368,6 +377,8 @@ func runAnyModelTests()
             let info = try model.info()
             let made = try plan(info, mac)
             expectEqual(made.strategy, .mostlyOnChip, model.name)
+            let rest = made.gpuBytes - made.gpuWeightsBytes - made.gpuContextBytes
+            expect(info.layout!.largestBytes > 50 * MB && rest > info.layout!.largestBytes + 256 * MB, "room for the tensor that is copied to the chip")
             expect(made.gpuBytes <= budget.gpuBytes && made.ramBytes <= budget.sharedLimitBytes, "\(made.gpuBytes / MB) \(made.ramBytes / MB)")
             let words = try arguments(info, mac)
             expect(words.contains("--no-repack") && words.contains("--cache-ram 0") && !words.contains("--moe-disk-mib"), words)
@@ -384,9 +395,9 @@ func runAnyModelTests()
         let made = try plan(info, mac)
         var runs = PastRuns()
         runs.opened(made, report: EngineLogReport(), key: "a")
-        runs.replied(made, tokens: 10, speed: 1, expected: 100, key: "a")
+        runs.replied(made, reply(10, 1), expected: 100, key: "a")
         expect(runs.files["a"]?.first?.speed == nil, "too short to say")
-        runs.replied(made, tokens: 200, speed: 40, expected: 100, key: "a")
+        runs.replied(made, reply(200, 40), expected: 100, key: "a")
         info.past = runs.runs("a")
         let outlook = RunOutlook(made, info: info, budget: try mac.budget(), speed: MemorySpeed(chip: mac.chip))
         expect(outlook.reason.contains("about 40 tokens a second") && outlook.verdict == .well, outlook.reason)
@@ -396,7 +407,7 @@ func runAnyModelTests()
             full.opened(made, report: EngineLogReport(), key: "a")
             info.past = full.runs("a")
             expectEqual(short(try plan(info, mac)), short(made), "once can be another program")
-            for _ in 0..<2 { full.replied(made, tokens: 200, speed: 0.8, expected: 100, opening: opening, key: "a") }
+            for _ in 0..<2 { full.replied(made, reply(200, 0.8), expected: 100, opening: opening, key: "a") }
         }
         info.past = full.runs("a")
         let next = try plan(info, mac)

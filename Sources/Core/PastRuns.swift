@@ -157,9 +157,11 @@ struct PastRuns: Codable, Equatable
     }
 
     //Leans on the latest replies, as a Mac can be busy one day and free the next
-    mutating func replied(_ estimate: LoadEstimate, tokens: Int, speed: Double, expected: Double?, opening: Date = Date(), key: String)
+    mutating func replied(_ estimate: LoadEstimate, _ message: ChatMessage, expected: Double?, opening: Date = Date(), key: String)
     {
-        let made = PastRun(estimate)
+        //A reply that broke off has figures too, but it is no success
+        guard message.error == nil, let stats = message.stats else { return }
+        let (made, tokens, speed) = (PastRun(estimate), stats.predictedTokens, stats.tokensPerSecond)
         if tokens > 0 { files[key]?.removeAll { $0.replying == true && made.disproves($0) } }
         guard tokens >= PastRun.WORTH_COUNTING, speed.isFinite, speed > 0,
               let index = files[key]?.firstIndex(where: { $0.failure == nil && $0.sameRun(made) }) else { return }

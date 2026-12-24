@@ -77,7 +77,7 @@ enum SizeAdvice
         var (layout, smaller) = (FitCalculator.layout(of: info), info)
         (layout.blockBytes, layout.expertBytes) = (layout.blockBytes.map(less), layout.expertBytes.map(less))
         (layout.inputBytes, layout.outputBytes) = (less(layout.inputBytes), less(layout.outputBytes))
-        (layout.perLayerTableBytes, layout.chunkExpertBytes) = (less(layout.perLayerTableBytes), less(layout.chunkExpertBytes))
+        (layout.perLayerTableBytes, layout.chunkExpertBytes, layout.largestBytes) = (less(layout.perLayerTableBytes), less(layout.chunkExpertBytes), less(layout.largestBytes))
         (smaller.layout, smaller.fileBytes, smaller.past, smaller.tried) = (layout, layout.totalBytes, [], [])
         return smaller
     }
