@@ -5,7 +5,7 @@ enum AppInfo
 {
     static let name = "Localise"
     static let bundleID = "uk.stewart.localise"
-    static let version = "0.3.1"
+    static let version = "0.4.0"
     static let formerName = "Pulsar" //What the app was called up to version 0.1
 
     static var dataFolder: URL

@@ -2,6 +2,14 @@
 
 The app shows these, so keep each point short and start it with what matters in bold.
 
+## 0.4.0
+
+- **Works with many more big models.** Reading experts from the SSD was made for Qwen4. It now handles 79 kinds of mixture-of-experts model, and gives the same answers as running them the usual way.
+- **Uses less memory on Apple silicon.** The engine could keep up to 8 GB of closed chats in memory, which could slow the whole Mac down. Localise now sets a limit that fits your Mac.
+- **Tries a smaller setup when memory runs out,** says so, and starts with that one next time.
+- **No more crash with unusual models.** Some mixture-of-experts models could stop the engine on Apple silicon when a message was long.
+- **Pulling out the drive a model is on** now ends the reply with an error, when the model is being read from it as it runs.
+
 ## 0.3.1
 
 - **Localise now tells you about new versions.** It asks GitHub when it opens and once a day, and shows a small box when there is one. You can switch that off in Settings.
