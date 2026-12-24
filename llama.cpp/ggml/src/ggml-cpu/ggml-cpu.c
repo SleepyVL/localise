@@ -591,6 +591,12 @@ struct ggml_state {
 
 static struct ggml_state g_state = {0};
 
+#if defined(__x86_64__)
+#define GGML_BARRIER_SPINS 256 // a pause is much longer here
+#else
+#define GGML_BARRIER_SPINS 4096
+#endif
+
 void ggml_barrier(struct ggml_threadpool * tp) {
     int n_threads = atomic_load_explicit(&tp->n_graph, memory_order_relaxed) & GGML_THREADPOOL_N_THREADS_MASK;
     if (n_threads == 1) {
@@ -615,8 +621,15 @@ void ggml_barrier(struct ggml_threadpool * tp) {
     }
 
     // wait for other threads
+    // after a few microseconds let another thread have the core: on a busy machine it can be the one that is waited for
+    int n_spins = 0;
     while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
-        ggml_thread_cpu_relax();
+        if (n_spins < GGML_BARRIER_SPINS) {
+            n_spins++;
+            ggml_thread_cpu_relax();
+        } else {
+            sched_yield();
+        }
     }
 
     // exit barrier (full seq-cst fence)
