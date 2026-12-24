@@ -2212,7 +2212,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             }
             n_layers += n_added > n_before;
         }
-        // the app reads these two lines
+        // only shown in the app's log. The lines it acts on are "drafting: off" (llama-context.cpp) and "no drafting" (server-context.cpp)
         if (n_added > 0) {
             LLAMA_LOG_INFO("moe disk: on, %d expert tensors of %d layers stay in the file, keeping %zu MiB of %zu MiB in memory\n",
                 n_added, n_layers, std::min(params.moe_disk_size, n_bytes)/1024/1024, n_bytes/1024/1024);

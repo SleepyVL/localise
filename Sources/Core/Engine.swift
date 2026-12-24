@@ -260,6 +260,7 @@ struct Engine: Equatable, Identifiable
         budget.expertTuning = expertTuning(capabilities: capabilities, pool: pool, ramBytes: ramBytes, cards: cards)
         budget.pictures = pictureTuning
         budget.readsExperts = budget.unified && capabilities.flags.contains(EngineArguments.READ_EXPERTS)
+        if budget.readsExperts, capabilities.flags.isSuperset(of: [EngineArguments.CHIP_READS, "--cpu-moe"]) { budget.chipReadsFrom = FitNumbers.CHIP_READS_FROM }
         return budget
     }
 
@@ -378,6 +379,7 @@ struct Engine: Equatable, Identifiable
     {
         guard let entry = manifest.expertModels?.value else { return nil }
         var tuning = ArchitectureTuning()
+        tuning.preferProcessor = entry.preferredLayout?.lowercased() == "cpuonly"
         (tuning.layouts, tuning.withheld) = layouts(entry, capabilities: capabilities, pool: pool, ramBytes: ramBytes, cards: cards)
         for index in tuning.layouts.indices
         {
@@ -390,7 +392,7 @@ struct Engine: Equatable, Identifiable
     {
         guard let draft = manifest.architectures?.value?[info.architecture]?.value?.draft,
               let type = draft.type, !type.isEmpty, let args = draft.args, !args.isEmpty,
-              let key = draft.requiresMetadata, !key.isEmpty, info.count(ofKey: key) >= 1 else { return nil }
+              let key = draft.requiresMetadata, !key.isEmpty, info.count(ofKey: key) >= 1, info.hasDraftBlock else { return nil }
         return draft
     }
 
@@ -406,13 +408,13 @@ struct Engine: Equatable, Identifiable
         let card = GraphicsCard.separate(among: cards)
         let found = card.map { Int($0.memoryBytes / MemoryBudget.MEGABYTE) }
         var budget: MemoryBudget
-        if let size = [found, declared].compactMap({ $0 }).min()
+        //Intel's built-in graphics are slower than the processor, so such a Mac has no card to speak of
+        if manifest.arch == "x86_64", found == nil, !cards.isEmpty { budget = .processorOnly(ramBytes: ramBytes) }
+        else if let size = found ?? declared
         {
-            budget = .discrete(vramMB: size, ramBytes: ramBytes, reserveMB: manifest.gpu?.reserveMB, name: card?.name ?? manifest.gpu?.name ?? "")
-            if let safe = manifest.gpu?.safeBudgetMB, safe > 0
-            {
-                budget.gpuBytes = min(UInt64(safe) * MemoryBudget.MEGABYTE, budget.cardBytes)
-            }
+            //What the engine keeps free on its own card is kept free on any other
+            let reserve = manifest.gpu?.safeBudgetMB.flatMap { safe in safe > 0 ? declared.map { max($0 - safe, 0) } : nil } ?? manifest.gpu?.reserveMB
+            budget = .discrete(vramMB: size, ramBytes: ramBytes, reserveMB: reserve, name: card?.name ?? manifest.gpu?.name ?? "")
         }
         else if let chip = GraphicsCard.shared(among: cards)
         {
@@ -602,14 +604,25 @@ enum EngineArguments
         var pictures: PicturePlan?
         var keptBytes: UInt64 = 0 //Experts to hold in memory, reading the others from the SSD
         var readingStep: Int?
+        var chipReadsFrom = 0 //The least tokens in a batch that the graphics chip reads in the SSD mode, 0 for none
+        var avoidsGraphics = false //Not even for reading prompts
+        var staysInFile = false //Not copied out of the file, so that macOS can drop its pages
+        var promptCacheBytes: UInt64? //Room for chats that are not open, nil for the engine's own choice
+        var savedPoints: Int?
     }
 
     static let READING_STEP = "--ubatch-size"
+    static let PROMPT_CACHE = "--cache-ram"
+    static let SAVED_POINTS = "--ctx-checkpoints"
     static let READ_EXPERTS = "--moe-disk-mib"
+    static let CHIP_READS = "--moe-disk-gpu-from"
 
     static func follow(_ estimate: LoadEstimate, options: inout Options)
     {
-        if estimate.strategy == .fromDisk { (options.keptBytes, options.readingStep) = (estimate.keptBytes, estimate.readingStep) }
+        (options.promptCacheBytes, options.savedPoints) = (estimate.spareBytes, estimate.savedPoints)
+        options.avoidsGraphics = estimate.avoidsGraphics
+        options.staysInFile = estimate.verdict == .tooBig && estimate.strategy.nothingOnCard || estimate.strategy == .mostlyOnChip
+        if estimate.strategy == .fromDisk { (options.keptBytes, options.readingStep, options.chipReadsFrom) = (estimate.keptBytes, estimate.readingStep, estimate.chipReadsFrom) }
         guard let layout = estimate.layering else { return }
         options.layoutArgs = layout.arguments(tierBytes: estimate.tierBytes)
         if let step = estimate.readingStep { options.layoutArgs? += [READING_STEP, String(step)] }
@@ -620,9 +633,16 @@ enum EngineArguments
     //Two words ahead and only when the model is sure, as a wrong one costs reads from the SSD
     static let DISK_DRAFT = ["--spec-type", "draft-mtp", "--spec-draft-n-vocab", "100000", "--spec-draft-n-max", "2", "--spec-draft-p-min", "0.8"]
 
+    //Kinds the engine can draft with. Asked for on another kind, it does not start
+    static let DRAFTERS: Set<String> = ["qwen3next", "qwen35moe", "qwen4exp", "deepseek2", "mistral4", "deepseek32", "glm-dsa", "glm4moe", "glm5-next", "deepseek4", "step35",
+                                        "bailingmoe3", "nemotron_h_moe", "hy_v3", "mimo2", "mellum", "cohere2moe", "xing4_0"]
+
+    static let DRAFTERS_OF_MORE: Set<String> = ["hy_v3", "mimo2", "step35"] //The others can only use one drafting layer
+
     static func draftFromDisk(_ info: GGUFInfo, options: inout Options)
     {
-        guard options.keptBytes > 0, info.count(ofKey: "\(info.architecture).nextn_predict_layers") >= 1 else { return }
+        guard options.keptBytes > 0, info.hasDraftBlock, DRAFTERS.contains(info.architecture),
+              info.nextnPredictLayers == 1 || info.nextnPredictLayers > 1 && DRAFTERS_OF_MORE.contains(info.architecture) else { return }
         (options.draftType, options.draftArgs) = ("draft-mtp", DISK_DRAFT)
     }
 
@@ -666,14 +686,21 @@ enum EngineArguments
         extras.removeAll { layering.contains(canonical($0[0])) }
         func engineSets(_ flag: String) -> Bool { layering.contains(flag) || extras.contains { canonical($0[0]) == flag } }
 
+        let chipReads = options.keptBytes > 0 && options.chipReadsFrom > 0 && capabilities.flags.isSuperset(of: [CHIP_READS, "--cpu-moe"])
+
         var args = ["--model", options.modelPath,
                     "--host", options.host,
                     "--port", String(options.port),
                     "--ctx-size", String(options.contextLength)]
         if let layout = options.layoutArgs { args += layout }
+        else if chipReads { args += ["--n-gpu-layers", "99", "--cpu-moe", CHIP_READS, String(options.chipReadsFrom)] }
         //Some engines need more than a zero to really keep off the card
         else if options.gpuLayers <= 0, !engine.cpuOnlyArgs.isEmpty { args += engine.cpuOnlyArgs }
-        else { args += ["--n-gpu-layers", String(max(options.gpuLayers, 0))] }
+        else
+        {
+            args += ["--n-gpu-layers", String(max(options.gpuLayers, 0))]
+            if options.avoidsGraphics, capabilities.supports("--device") { args += ["--device", "none"] }
+        }
 
         if options.layoutArgs == nil, options.cpuExpertLayers > 0, options.gpuLayers > 0, !engineSets("--cpu-moe"), !engineSets("--n-cpu-moe")
         {
@@ -689,6 +716,16 @@ enum EngineArguments
             //Repacking would copy the other weights into memory that macOS may have to write to the SSD
             if capabilities.supports("--no-repack") { args += ["--no-repack"] }
             if let step = options.readingStep, !engineSets(READING_STEP) { args += [READING_STEP, String(step)] }
+        }
+        else if options.staysInFile, capabilities.supports("--no-repack"), !engineSets("--no-repack") { args += ["--no-repack"] }
+
+        if let room = options.promptCacheBytes, capabilities.flags.contains(PROMPT_CACHE), !engineSets(PROMPT_CACHE)
+        {
+            args += [PROMPT_CACHE, String(room / MemoryBudget.MEGABYTE)]
+        }
+        if let points = options.savedPoints, points < FitNumbers.POINTS_MOST, capabilities.flags.contains(SAVED_POINTS), !engineSets(SAVED_POINTS)
+        {
+            args += [SAVED_POINTS, String(points)]
         }
 
         if let type = options.draftType, !options.draftArgs.isEmpty, capabilities.supportsDraft(type), !engineSets("--spec-type")

@@ -253,7 +253,7 @@ extension AppState
 
     func outlook(for model: LocalModel) -> RunOutlook?
     {
-        guard let info = model.info, let estimate = loadedModel?.modelID == model.id ? loadedModel?.estimate : estimate(for: model) else { return nil }
+        guard let info = model.info.map({ remembering($0, id: model.id) }), let estimate = loadedModel?.modelID == model.id ? loadedModel?.estimate : estimate(for: model) else { return nil }
         var runs = RunOutlook(estimate, info: info, budget: budget, speed: engine == nil ? nil : memorySpeed)
         if runs.verdict == .tooBig, FitCalculator.plan(info: info, budget: budget).verdict != .tooBig { runs.verdict = .tooBigAsSet }
         return runs

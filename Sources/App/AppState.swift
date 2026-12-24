@@ -53,6 +53,8 @@ final class AppState: ObservableObject
     @Published var engineCapabilities = EngineCapabilities.unknown
     @Published var otherEngineHelp: [String: EngineCapabilities] = [:] //By engine id. Missing means not asked yet
     @Published var lastFailure: LoadFailure?
+    @Published var planNotice: String? //Why a model was opened another way than first tried
+    var pastRuns = PastRuns.load() { didSet { if pastRuns != oldValue { pastRuns.save() } } }
     @Published var picker: PickerPage?
     var askedOver: LoadedModel? //Still loaded while a warning about another model is up
     var expectedSeconds: Int? //Set before loadStarted, which redraws

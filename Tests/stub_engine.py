@@ -354,6 +354,14 @@ def serve():
         print("tier: could not set up the expert store", flush=True)
         record("died")
         sys.exit(3)
+    if DIES == "memory" and int(value("--ctx-size", "0")) > 8192:
+        print("ggml_vulkan: Device memory allocation of size 987654321 failed.\nvk::Device::allocateMemory: ErrorOutOfDeviceMemory", flush=True)
+        record("died")
+        sys.exit(1)
+    if DIES == "unknown":
+        print("llama_model_load: error loading model: error loading model architecture: unknown model architecture: 'zebra9moe'", flush=True)
+        record("died")
+        sys.exit(1)
     if DIES == "pictures" and SEES:
         print("srv    load_model: failed to load multimodal model, '%s'" % value("--mmproj"), flush=True)
         record("died")
@@ -424,6 +432,9 @@ def write_picture_file(root):
         file.truncate(len(header) + 1024 * 44000 * 2)
 
 
+MAIN_DIES = {"pictures-die": "pictures", "out-of-memory": "memory", "unknown-kind": "unknown"}
+
+
 def make(root, variant):
     second = {"STUB_OPTIONS": "" if variant == "bad-help" else "--tier-mib", "STUB_DIES": "loading" if variant == "dies-loading" else variant if variant.startswith("compute") else "reply"}
     layouts = [
@@ -434,7 +445,7 @@ def make(root, variant):
     #Named so the second engines come first, but they must not be picked
     write_engine(root, "b-main", {"id": "main", "backend": "vulkan", "gpu": {"vramMB": 2048, "safeBudgetMB": 300},
                  "reasoning": THINKING_OFF,
-                 "architectures": {"qwen4exp": {"defaultLayout": "processor", "preferredLayout": "cpuOnly", "layouts": layouts}}}, {"STUB_DIES": "pictures"} if variant == "pictures-die" else {})
+                 "architectures": {"qwen4exp": {"defaultLayout": "processor", "preferredLayout": "cpuOnly", "layouts": layouts}}}, {"STUB_DIES": MAIN_DIES[variant]} if variant in MAIN_DIES else {})
     write_engine(root, "a-steady", {"id": "steady-second", "name": "Steady Metal", "onlyForLayouts": True, "backend": "metal",
                  "gpu": {"vramMB": 8176, "safeBudgetMB": 7000}, "defaultArgs": ["--parallel", "1"],
                  "reasoning": THINKING_OFF}, {"STUB_OPTIONS": "--tier-mib", "STUB_SLOW_LOAD": "1.5"})

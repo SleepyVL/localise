@@ -74,7 +74,7 @@
             "0"
           ],
           "strategy": "processor",
-          "measured": "9 to 11 tokens a second on this Mac"
+          "measured": "9 to 11 tokens a second on a 2019 MacBook Pro"
         },
         {
           "id": "card-shared",
@@ -86,7 +86,7 @@
             "--cpu-moe"
           ],
           "strategy": "expertsInMemory",
-          "measured": "4.5 to 7.5 tokens a second on this Mac, and it can pause for seconds"
+          "measured": "4.5 to 7.5 tokens a second on a 2019 MacBook Pro, and it can pause for seconds"
         },
         {
           "id": "tiered",
@@ -108,13 +108,14 @@
             "${TIER_MB}"
           ],
           "strategy": "tiered",
-          "measured": "24 to 26 tokens a second on prose and 29 to 30 on code on this Mac",
+          "measured": "24 to 26 tokens a second on prose and 29 to 30 on code on a 2019 MacBook Pro",
           "experimental": true
         }
       ]
     }
   },
   "expertModels": {
+    "preferredLayout": "cpuOnly",
     "layouts": [
       {
         "id": "tiered",

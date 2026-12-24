@@ -30,6 +30,9 @@ enum GGUFValue: Equatable
         return nil
     }
 
+    //Some headers give one figure for each layer instead of one for all
+    var largest: Int? { intValue ?? numbers?.max() }
+
     var stringValue: String?
     {
         if case .string(let value) = self { return value }
@@ -54,6 +57,10 @@ struct GGUFLayout: Equatable
     var hasOutputTensor = false //When false the engine uses a copy of the token embedding
     var outputBytes: UInt64 = 0
     var tensorCount = 0
+    var hasDraftBlock = false //Many files name a drafting block in the header and leave its weights out
+    var chunkExpertBytes: UInt64 = 0 //Part of expertBytes that is never read from the SSD
+    var largestBytes: UInt64 = 0 //The biggest single tensor of any layer
+    var numbers: UInt64 = 0 //How many the weights hold, zero when not known
 
     var totalBytes: UInt64 { blockBytes.reduce(0, +) + inputBytes + perLayerTableBytes + outputBytes }
     var totalExpertBytes: UInt64 { expertBytes.reduce(0, +) }
@@ -70,9 +77,12 @@ struct GGUFLayout: Equatable
         return layout
     }
 
-    mutating func add(name: String, bytes: UInt64)
+    mutating func add(name: String, bytes: UInt64, numbers: UInt64 = 0)
     {
         tensorCount += 1
+        self.numbers &+= numbers
+        if name.hasPrefix("blk.") { largestBytes = max(largestBytes, bytes) }
+        if name.contains(".nextn.") { hasDraftBlock = true }
         let pieces = name.split(separator: ".")
         if pieces.count >= 3, pieces[0] == "blk", let block = Int(pieces[1]), block >= 0, block < 4096
         {
@@ -82,7 +92,11 @@ struct GGUFLayout: Equatable
                 expertBytes.append(0)
             }
             blockBytes[block] += bytes
-            if GGUFLayout.isExpertTensor(String(pieces[2])) { expertBytes[block] += bytes }
+            if GGUFLayout.isExpertTensor(String(pieces[2]))
+            {
+                expertBytes[block] += bytes
+                if pieces[2].hasSuffix("_chexps") { chunkExpertBytes += bytes }
+            }
         }
         else if name.hasPrefix("token_embd") || name.hasPrefix("position_embd") || name.hasPrefix("token_types")
         {
@@ -136,6 +150,10 @@ struct GGUFInfo: Equatable
     var shortPart = ""
     var unreadablePart = ""
 
+    var bitsPerWeight: Double? { layout.flatMap { $0.numbers > 0 ? Double($0.totalBytes) * 8 / Double($0.numbers) : nil } }
+    var past: [PastRun] = [] //What happened when this file was opened on this Mac before
+    var tried: [PastRun] = [] //What has failed since Open was pressed
+
     //Every block plus the output layer
     var offloadableLayers: Int { blockCount > 0 ? blockCount + 1 : 0 }
 
@@ -146,6 +164,9 @@ struct GGUFInfo: Equatable
     }
 
     var isMixtureOfExperts: Bool { expertCount > 1 }
+
+    //Taken from the weights where they are listed, as the header alone is often wrong about it
+    var hasDraftBlock: Bool { layout.map { $0.tensorCount == 0 || $0.hasDraftBlock } ?? true }
 
     func count(ofKey key: String) -> Int
     {
@@ -285,7 +306,7 @@ enum GGUF
     private struct Part
     {
         var metadata: [String: GGUFValue] = [:]
-        var tensors: [(name: String, bytes: UInt64)] = []
+        var tensors: [(name: String, bytes: UInt64, numbers: UInt64)] = []
         var fileSize: UInt64 = 0
         var expectedSize: UInt64 = 0 //Zero when it could not be worked out
     }
@@ -297,7 +318,7 @@ enum GGUF
         let first = try readPart(real, keepMetadata: true)
         var info = pick(from: first.metadata)
         var layout = GGUFLayout()
-        for tensor in first.tensors { layout.add(name: tensor.name, bytes: tensor.bytes) }
+        for tensor in first.tensors { layout.add(name: tensor.name, bytes: tensor.bytes, numbers: tensor.numbers) }
         info.fileBytes = first.fileSize
         noteIfShort(first, name: url.lastPathComponent, into: &info)
 
@@ -317,7 +338,7 @@ enum GGUF
                 }
                 if let part = try? readPart(found, keepMetadata: false)
                 {
-                    for tensor in part.tensors { layout.add(name: tensor.name, bytes: tensor.bytes) }
+                    for tensor in part.tensors { layout.add(name: tensor.name, bytes: tensor.bytes, numbers: tensor.numbers) }
                     info.fileBytes += part.fileSize
                     noteIfShort(part, name: name, into: &info)
                 }
@@ -383,7 +404,7 @@ enum GGUF
         //A bad tensor table is not fatal, the planner uses an even split
         var known = true
         var end: UInt64 = 0
-        var tensors: [(name: String, bytes: UInt64)] = []
+        var tensors: [(name: String, bytes: UInt64, numbers: UInt64)] = []
         tensors.reserveCapacity(Int(tensorCount))
         for _ in 0..<tensorCount
         {
@@ -402,7 +423,7 @@ enum GGUF
             guard let packing = tensorPacking[type] else
             {
                 known = false
-                tensors.append((name, 0))
+                tensors.append((name, 0, 0))
                 continue
             }
             let blocks = count / packing.numbers + (count % packing.numbers == 0 ? 0 : 1)
@@ -410,7 +431,7 @@ enum GGUF
             let (finish, overflowEnd) = offset.addingReportingOverflow(bytes)
             if overflow || overflowEnd { throw GGUFError.truncated }
             end = max(end, finish)
-            tensors.append((name, bytes))
+            tensors.append((name, bytes, count))
         }
         part.tensors = tensors
 
@@ -490,7 +511,7 @@ enum GGUF
         let prefix = info.architecture
         func count(_ key: String, limit: Int) -> Int
         {
-            min(max(metadata["\(prefix).\(key)"]?.intValue ?? 0, 0), limit)
+            min(max(metadata["\(prefix).\(key)"]?.largest ?? 0, 0), limit)
         }
         info.blockCount = count("block_count", limit: 4096)
         info.contextLength = count("context_length", limit: 1 << 30)

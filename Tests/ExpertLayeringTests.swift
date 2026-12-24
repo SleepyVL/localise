@@ -65,9 +65,9 @@ func runExpertLayeringTests()
         }
         expectEqual(runs(nil).verdict, .well)
         expect(runs(nil).reason.hasPrefix("It runs on the processor. Measured: 9 to 11"), runs(nil).reason)
-        expect(runs(nil).reason.hasSuffix("on this Mac."), runs(nil).reason)
+        expect(runs(nil).reason.hasSuffix("on a 2019 MacBook Pro."), runs(nil).reason)
         let another = RunOutlook(plan(info, found.budget, nil), info: info, budget: found.budget, speed: MemorySpeed(chip: "Intel(R) Core(TM) i7", model: "iMac20,1"))
-        expect(another.reason.hasSuffix("9 to 11 tokens a second on a similar Mac."), another.reason)
+        expect(another.reason.hasSuffix("9 to 11 tokens a second on a 2019 MacBook Pro."), another.reason)
         expectEqual(runs("tiered", 32768).verdict, .well)
         expect(runs("tiered").reason.contains("24 to 26"), runs("tiered").reason)
         expectEqual(runs("card-shared").verdict, .slowly, "measured at 4.5 to 7.5")
@@ -125,7 +125,7 @@ func runExpertLayeringTests()
 
         //Automatic must not change
         var without = found.budget
-        without.expertTuning = nil
+        without.expertTuning?.layouts = []
         expectEqual(plan(info, found.budget, nil), plan(info, without, nil))
         expect(plan(info, found.budget, nil).layoutID.isEmpty)
         expectEqual(EngineFailure.describe("It stopped.", layering: chosen.layering), "Experts shared, which is untested with this kind of model, failed. It stopped.")
@@ -193,7 +193,9 @@ func runExpertLayeringTests()
         guard let measured = found.second.tuning["qwen4exp"] else { expect(false, "no figures"); return }
         let info = try realModel(as: "newmoe")
         //From the engine's log, in MiB
-        expectEqual(plan(info, found.budget, "card").strategy, .expertsInMemory)
+        var split = found.budget
+        split.expertTuning?.preferProcessor = false
+        expectEqual(plan(info, split, "card").strategy, .expertsInMemory)
         let weights = FitCalculator.estimate(info: info, contextLength: 8192, gpuLayers: 42, budget: found.budget, cpuExpertLayers: 41, flashAttention: false).gpuWeightsBytes
         expectEqual(weights / MIB, 2480)
 

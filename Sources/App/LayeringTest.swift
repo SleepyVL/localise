@@ -32,6 +32,12 @@ enum LayeringTest
         check(state.engine?.id == "main", "of three engines the main one is this Mac's: \(state.engine?.id ?? "none")")
         _ = await SelfTest.wait(20) { state.engineCapabilities != .unknown && state.otherEngineHelp.count == state.enginePool.companions(of: state.engine!).count }
 
+        if variant == "out-of-memory" || variant == "unknown-kind"
+        {
+            await failing(state, model, helped: variant == "out-of-memory")
+            state.unload()
+            return
+        }
         await state.load(model)
         check(state.loadedModel?.engineID == "main" && state.engineInUse?.id == "main", "Automatic loads on the main engine: \(outcome(state))")
         check(state.loadedModel?.estimate.layoutID == "processor", "with the main engine's default layering")
@@ -50,6 +56,31 @@ enum LayeringTest
         state.unload()
         _ = await SelfTest.wait(5) { record.last?.hasSuffix("stopped") == true }
         print("      " + record.joined(separator: ", "))
+    }
+
+    //The pretend engine has no memory for more than 8,192 tokens, or does not know the model at all
+    private static func failing(_ state: AppState, _ model: LocalModel, helped: Bool) async
+    {
+        let first = state.estimate(for: model)?.contextLength ?? 0
+        await state.load(model)
+        let starts = record.filter { $0 == "main started" }.count
+        guard helped else
+        {
+            check(state.loadedModel == nil && outcome(state).contains("zebra9moe"), "said plainly: \(outcome(state))")
+            check(starts == 1, "and not tried again, as no other way would help: \(starts)")
+            return
+        }
+        let context = state.loadedModel?.estimate.contextLength ?? 0
+        check(first > 8192 && context > 0 && context <= 8192, "it stepped down from \(first) to \(context): \(outcome(state))")
+        check(state.planNotice != nil, "and says so: \(state.planNotice ?? "nothing")")
+        check(starts > 1 && starts <= 1 + FailedLoad.MOST, "in \(starts) tries")
+        check(!state.needsReload, "nothing to reload")
+        state.unload()
+        _ = await SelfTest.wait(5) { record.last == "main stopped" }
+        let runs = PastRuns.load(from: PastRuns.file)
+        check(runs.files.values.joined().contains { $0.failure == .memory }, "the failure is remembered")
+        await state.load(model)
+        check(state.loadedModel?.estimate.contextLength == context && record.filter { $0 == "main started" }.count == starts + 1, "the next time it opens at once: \(outcome(state))")
     }
 
     private static func notOffered(_ state: AppState, _ model: LocalModel, _ variant: String) async

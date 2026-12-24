@@ -84,12 +84,14 @@ struct EngineLogReport: Equatable
     var totalLayers: Int?
     var buffers: [String: UInt64] = [:]
     var flashAttention: Bool?
+    var draftingRefused = false //The model's draft layers cannot be used
+    var draftingMissing = false //They could not be started, for whatever reason
     var problems: [String] = []
     var pictureFileBytes: UInt64 = 0
     private var contexts = 0
     private var sharesCompute = false //The latest context works in the first one's buffer
 
-    private static func onProcessor(_ device: String) -> Bool
+    static func onProcessor(_ device: String) -> Bool
     {
         let name = device.uppercased()
         return name.hasPrefix("CPU") || name == "HOST"
@@ -112,6 +114,8 @@ struct EngineLogReport: Equatable
             sharesCompute = false
         }
         else if line.contains("sharing the compute buffers of the parent context") { sharesCompute = true }
+        else if line.contains("drafting: off") { draftingRefused = true }
+        else if line.contains("no drafting, the model runs") { draftingMissing = true }
 
         if let range = line.range(of: "offloaded "), line.contains("layers to GPU")
         {
@@ -177,20 +181,40 @@ struct EngineLogReport: Equatable
 
 enum EngineFailure
 {
+    static let MEMORY_WORDS = ["out of memory", "outofdevicememory", "out_of_device_memory", "failed to allocate", "unable to allocate", "insufficient memory",
+                               "bad_alloc", "failed to create context", "failed to initialize the context", "cannot allocate"]
+    static let DRIVER_WORDS = ["compute pipeline", "mvk-error", "vk::", "vulkan error", "gpu timeout", "command buffer"]
+
+    //What another way of running could get round, nil for anything else
+    static func kind(log: String, killed: Bool = false) -> PastRun.Failure?
+    {
+        let text = log.lowercased()
+        if killed || MEMORY_WORDS.contains(where: { text.contains($0) }) { return .memory }
+        return DRIVER_WORDS.contains { text.contains($0) } ? .graphics : nil
+    }
+
+    //The engine names the kind it does not know in quotes
+    private static func unknownKind(_ log: String) -> String?
+    {
+        guard let start = log.range(of: "unknown model architecture: '"), let end = log[start.upperBound...].firstIndex(of: "'") else { return nil }
+        let name = String(log[start.upperBound..<end])
+        return name.isEmpty || name.count > 40 ? nil : name
+    }
+
     static func cause(log: String) -> String?
     {
         let text = log.lowercased()
-        func has(_ words: String...) -> Bool { words.contains { text.contains($0) } }
+        func has(_ words: String...) -> Bool { has(words) }
+        func has(_ words: [String]) -> Bool { words.contains { text.contains($0) } }
         if has("couldn't bind", "address already in use", "bind failed", "failed to bind")
         {
             return "The port it was told to listen on is already in use by another program."
         }
-        if has("out of memory", "outofdevicememory", "out_of_device_memory", "failed to allocate", "unable to allocate", "insufficient memory",
-               "bad_alloc", "failed to create context", "failed to initialize the context", "cannot allocate")
+        if has(MEMORY_WORDS)
         {
             return "It ran out of memory. Try a smaller context length or fewer layers on the graphics card."
         }
-        if has("compute pipeline", "mvk-error", "vk::", "vulkan error", "gpu timeout", "command buffer")
+        if has(DRIVER_WORDS)
         {
             return "The graphics card could not run this model: its driver gave an error. The model may still run on the processor, with the layers on the graphics card set to 0."
         }
@@ -209,7 +233,12 @@ enum EngineFailure
         }
         if has("unknown model architecture", "unknown architecture", "unsupported model architecture")
         {
-            return "This engine is too old for this kind of model, or the file's header is damaged."
+            let name = unknownKind(log).map { " (\($0))" } ?? ""
+            return "The engine does not know this kind of model\(name) yet, so no setting will help. A newer version of Localise may run it. Until then, choose another model."
+        }
+        if has("missing tensor", "wrong number of tensors", "has wrong shape", "key not found in model", "unknown pre-tokenizer type")
+        {
+            return "The engine knows this kind of model, but not a file laid out like this one. It was probably made for an older or newer engine, so look for a more recent file of the same model."
         }
         if has("library not loaded", "image not found", "symbol not found", "dyld")
         {
@@ -339,6 +368,13 @@ final class EngineProcess
     var pid: Int32 { locked { process?.processIdentifier ?? 0 } }
     var report: EngineLogReport { locked { logReport } }
     var wasStopped: Bool { locked { stopRequested } }
+
+    //By macOS or another program, and not by this app
+    var wasKilled: Bool
+    {
+        guard let process = locked({ self.process }), !process.isRunning, !wasStopped else { return false }
+        return process.terminationReason == .uncaughtSignal && process.terminationStatus == SIGKILL
+    }
 
     var recentLog: String { tail(40) }
 
