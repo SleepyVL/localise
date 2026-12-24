@@ -326,6 +326,13 @@ struct LoadEstimate: Equatable
         return "Less memory is free than this model needs. Closing other apps first may help."
     }
 
+    //So much is missing that the app asks before opening it
+    func shortage(free: UInt64?) -> MemoryShortage?
+    {
+        guard verdict != .tooBig, strategy != .fromDisk, let free, ramBytes > free + MemoryShortage.MARGIN else { return nil }
+        return MemoryShortage(needed: ramBytes, free: free)
+    }
+
     var headline: String
     {
         if verdict == .tooBig { return FitVerdict.tooBig.label }
@@ -362,6 +369,24 @@ struct LoadEstimate: Equatable
         case .fromDisk: return "processor only, with \(ByteText.string(keptBytes)) of experts in memory and the others read from the SSD"
         case .mostlyOnChip: return "\(gpuLayers) of \(totalLayers) layers on the graphics chip"
         }
+    }
+}
+
+struct MemoryShortage: Equatable
+{
+    //macOS finds this much by itself, by squeezing what other apps are not using
+    static let MARGIN: UInt64 = 1536 * MemoryBudget.MEGABYTE
+    static let TITLE = "Not enough memory is free right now"
+    static let ADVICE = "Closing other apps first helps. If you open it anyway, the whole Mac could slow down while it is open."
+
+    var needed: UInt64
+    var free: UInt64
+    var closing: String? //The model in use now, which makes room for this one
+
+    func words(name: String) -> String
+    {
+        let room = closing.map { "will be free once \($0 == name ? "the copy open now" : $0) is closed" } ?? "is free right now"
+        return "\(name) needs about \(ByteText.string(needed)) of this Mac's memory, and about \(ByteText.string(free)) \(room)."
     }
 }
 

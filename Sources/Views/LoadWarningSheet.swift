@@ -4,6 +4,7 @@ import SwiftUI
 struct LoadWarningSheet: View
 {
     @EnvironmentObject var state: AppState
+    @State private var asked: LoadState? //The answer changes the state before the sheet has gone
 
     var body: some View
     {
@@ -14,7 +15,12 @@ struct LoadWarningSheet: View
                 Image(systemName: "exclamationmark.triangle.fill").font(.system(size: Theme.ICON.bar)).foregroundStyle(Theme.warn)
                 Text(title).font(Theme.title).kerning(Theme.TITLE_KERNING)
             }
-            if case .needsConfirmation(_, let estimate) = state.loadState
+            if let short = question?.short
+            {
+                Text(short.words(name: name)).font(Theme.label).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(MemoryShortage.ADVICE).font(Theme.label).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            else if let estimate = question?.estimate
             {
                 ForEach(estimate.notes, id: \.self)
                 { note in
@@ -34,11 +40,26 @@ struct LoadWarningSheet: View
         .padding(20)
         .frame(width: 480)
         .background(Theme.sidebar)
+        .onAppear { asked = state.loadState }
     }
+
+    private var question: (modelID: String, estimate: LoadEstimate, short: MemoryShortage?)?
+    {
+        for shown in [state.loadState, asked]
+        {
+            if case .needsConfirmation(let id, let estimate, let short)? = shown { return (id, estimate, short) }
+        }
+        return nil
+    }
+
+    private var model: LocalModel? { question.flatMap { asked in state.models.first { $0.id == asked.modelID } } }
+
+    private var name: String { model.map { state.name(of: $0) } ?? "This model" }
 
     private var title: String
     {
-        guard case .needsConfirmation(let id, _) = state.loadState, let model = state.models.first(where: { $0.id == id }) else { return RunVerdict.tooBig.words }
+        if question?.short != nil { return MemoryShortage.TITLE }
+        guard let model else { return RunVerdict.tooBig.words }
         return (state.outlook(for: model)?.verdict ?? .tooBig).words
     }
 

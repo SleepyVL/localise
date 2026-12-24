@@ -8,6 +8,7 @@ final class AppState: ObservableObject
 {
     @Published var screen: Screen = .chat
     var ramBytes = ProcessInfo.processInfo.physicalMemory
+    var freeMemory: () -> FreeMemory.Reading? = FreeMemory.read //Only changed by the self-tests
     var memorySpeed = MemorySpeed.here
     @Published var showChatList = WindowKeeper.shared.memory.showChatList
     {
