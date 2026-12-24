@@ -777,18 +777,17 @@ bool ggml_moe_disk_copy(const void * data, const uint8_t * used, void * to)
     }
     ahead.work.notify_all();
 
-    //What is there already goes first, while the rest is still coming
-    std::vector<int32_t> order;
-    for (const bool here : { true, false })
+    //What is there already goes first, while the rest is still coming. Each is looked at once, as it may arrive in between
+    std::vector<int32_t> order, later;
+    for (int32_t i = 0; i < n_expert; i++)
     {
-        for (int32_t i = 0; i < n_expert; i++)
+        if (used[i])
         {
-            if (used[i] && here == (layer->held[i] || early_of(tensor, i).load(std::memory_order_acquire) == EARLY_READY))
-            {
-                order.push_back(i);
-            }
+            const bool here = layer->held[i] || early_of(tensor, i).load(std::memory_order_acquire) == EARLY_READY;
+            (here ? order : later).push_back(i);
         }
     }
+    order.insert(order.end(), later.begin(), later.end());
     std::atomic<size_t> next{0};
     const auto copy = [&]
     {

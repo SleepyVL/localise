@@ -1,6 +1,7 @@
 //score-places MODEL OUT KEPT_MIB GPU_FROM TEXT...: reads the first 2,048 tokens of each text in steps of 1,024 and writes the odds of the
 //likeliest words at every fourth place, to compare two ways of doing the sums over the same text. GPU_FROM 0 leaves everything to the processor
 
+#include "ggml-backend.h"
 #include "llama.h"
 
 #include <algorithm>
@@ -18,6 +19,40 @@ static const int N_STEP   = 1024;
 static const int N_STEPS  = 2;
 static const int EVERY    = 4;
 static const int N_LIKELY = 100;
+
+//With SCORE_FIND set: the first sum whose result is not a number, and the largest numbers that went in
+static bool find_bad(ggml_tensor * t, bool ask, void * data)
+{
+    int & n_said = *(int *) data;
+    if (ask) { return t->type == GGML_TYPE_F32 && n_said < 6; }
+    const auto most = [](const ggml_tensor * x, int64_t & n_bad)
+    {
+        std::vector<float> numbers(ggml_nbytes(x)/sizeof(float));
+        ggml_backend_tensor_get(x, numbers.data(), 0, numbers.size()*sizeof(float));
+        float top = 0;
+        n_bad = 0;
+        for (float n : numbers)
+        {
+            if (std::isfinite(n)) { top = std::max(top, std::fabs(n)); } else { n_bad++; }
+        }
+        return top;
+    };
+    int64_t n_bad = 0;
+    const float top = most(t, n_bad);
+    if ((n_bad == 0 && top < 30000) || ggml_is_empty(t) || strstr(t->name, "mask")) { return true; }
+    n_said += n_bad > 0;
+    fprintf(stderr, "%s %s [%d %d %d]: %d not finite, most %.4g, from", ggml_op_desc(t), t->name, (int) t->ne[0], (int) t->ne[1], (int) t->ne[2], (int) n_bad, top);
+    for (const ggml_tensor * s : t->src)
+    {
+        if (!s) { continue; }
+        int64_t n = 0;
+        const bool can = s->type == GGML_TYPE_F32 && s->buffer && ggml_nbytes(s) < 1 << 28;
+        const float m = can ? most(s, n) : 0;
+        fprintf(stderr, " %s (%s, %.4g, %d not finite)", s->name, ggml_type_name(s->type), m, (int) n);
+    }
+    fprintf(stderr, "\n");
+    return true;
+}
 
 int main(int argc, char ** argv)
 {
@@ -48,6 +83,12 @@ int main(int argc, char ** argv)
     cparams.n_outputs_max = N_STEP/EVERY;
     cparams.n_threads = cparams.n_threads_batch = 8;
     cparams.moe_disk_gpu_from = from;
+    int n_said = 0;
+    if (getenv("SCORE_FIND"))
+    {
+        cparams.cb_eval           = find_bad;
+        cparams.cb_eval_user_data = &n_said;
+    }
     llama_context * ctx = llama_init_from_model(model, cparams);
     if (!ctx) { return 1; }
 

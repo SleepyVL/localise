@@ -196,6 +196,10 @@ static void test(ggml_type type, size_t skew)
         const std::vector<float> got  = run(backend.get(), disk,   il, input, picks, n_tokens);
         n_wrong += memcmp(want.data(), got.data(), want.size()*sizeof(float)) != 0;
     }
+    for (int i = 0; i < 80; i++) //An expert may arrive at any moment while it is decided what to copy
+    {
+        n_wrong_copies += copy_wrong(memory, disk, random);
+    }
     check(n_wrong == 0, "the same bits as in memory");
     check(n_wrong_copies == 0, "the same bits copied for another device");
     std::vector<uint8_t> none(N_EXPERT);
