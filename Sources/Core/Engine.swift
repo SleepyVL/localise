@@ -617,6 +617,15 @@ enum EngineArguments
         options.folderValues = layout.folderValues
     }
 
+    //Two words ahead and only when the model is sure, as a wrong one costs reads from the SSD
+    static let DISK_DRAFT = ["--spec-type", "draft-mtp", "--spec-draft-n-vocab", "100000", "--spec-draft-n-max", "2", "--spec-draft-p-min", "0.8"]
+
+    static func draftFromDisk(_ info: GGUFInfo, options: inout Options)
+    {
+        guard options.keptBytes > 0, info.count(ofKey: "\(info.architecture).nextn_predict_layers") >= 1 else { return }
+        (options.draftType, options.draftArgs) = ("draft-mtp", DISK_DRAFT)
+    }
+
     static func isFlag(_ word: String) -> Bool
     {
         word.hasPrefix("-") && Double(word) == nil

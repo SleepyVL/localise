@@ -26,7 +26,7 @@ Macs.
 
 On Macs with Apple silicon it can also run a model like that when it is bigger than the Mac's memory. It keeps the busiest
 experts in memory and reads the others from the SSD as they are needed. A MacBook Air M4 with 16 GB of memory writes about
-10 tokens a second with Qwen4 35B A3B, a 35 GB model.
+13 tokens a second with Qwen4 35B A3B, a 35 GB model.
 
 The other aim is that anyone can use it. Localise suggests models that suit your Mac, tells you how well each one will
 run before you download it, and keeps your chats on your Mac.
@@ -122,8 +122,9 @@ settings say so before you open it. This has been tried with Qwen4 35B A3B only.
   unless another program was made to take nearly all the memory.
 - **It gives memory back.** When other apps need the memory it keeps fewer experts, and replies get slower until there is
   room again.
-- **The answers do not change.** In the tests they were the same, letter for letter, as from the engine run the ordinary way on the
-  processor.
+- **The model is not made simpler.** Given the same text, it rated every next word exactly as the engine run the ordinary
+  way on the processor, at all 308 places that were compared. While it writes it also guesses up to two tokens ahead and
+  checks them together, which can change the wording of a reply, as it does for any model that drafts.
 - **Long messages are slow to read**, at about 60 tokens a second, so a text of 1,500 words takes about 40 seconds.
 - A Mac with 8 GB of memory is too small for a 35B model this way.
 

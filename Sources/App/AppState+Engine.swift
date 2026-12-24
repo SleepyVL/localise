@@ -247,6 +247,7 @@ extension AppState
             options.draftType = draft.type
             options.draftArgs = draft.args ?? []
         }
+        else if let info = model.info, modelSettings(model.id).drafting != false { EngineArguments.draftFromDisk(info, options: &options) }
         return options
     }
 
