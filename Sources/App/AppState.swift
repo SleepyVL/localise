@@ -37,6 +37,9 @@ final class AppState: ObservableObject
     @Published var updateAnswer: String? //What the menu item found when there is nothing newer
     @Published var fetchedVersion: AppVersion? //Its download was started
     var updateTask: Task<Void, Never>?
+    @Published var updateStage: UpdateStage? //Nil until Update is pressed
+    var updateJob: DownloadJob?
+    var restartTask: Task<Void, Never>?
 
     @Published var engines: [Engine] = []
     @Published var engine: Engine?

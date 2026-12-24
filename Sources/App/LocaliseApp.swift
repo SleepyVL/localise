@@ -48,6 +48,12 @@ enum Main
             return
         }
 
+        if let index = arguments.firstIndex(of: UpdateFinish.ARGUMENT)
+        {
+            UpdateFinish.run(Array(arguments[(index + 1)...])) //The old copy, waiting to see the new one start
+            return
+        }
+
         let selfTest = arguments.firstIndex(of: "--self-test")
         if let former = AppInfo.formerDataFolder { takeOver(former, quietly: selfTest != nil) }
         switch CopyLock.take()
@@ -119,7 +125,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate
         {
             MainActor.assumeIsolated { WindowKeeper.shared.openIfMissing() }
         }
-        if WindowTest.requested == nil { state.watchForUpdates() }
+        if WindowTest.requested == nil
+        {
+            state.watchForUpdates()
+            //By now this version works, so the one before it can go
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { UpdateInstall.tidy(app: Bundle.main.bundleURL.realLocation) }
+        }
         if let arguments = WindowTest.requested
         {
             Task

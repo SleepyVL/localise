@@ -784,7 +784,7 @@ final class DownloadJob: Identifiable
             if sum != expectedSHA256
             {
                 resetPartial()
-                return .failed("The downloaded file is damaged: its SHA-256 sum does not match the one Hugging Face publishes. Download it again.")
+                return .failed("The downloaded file is damaged: its SHA-256 sum does not match the published one. Download it again.")
             }
         }
         do
