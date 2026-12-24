@@ -1414,6 +1414,10 @@ llama_context * common_init_result::context() {
     return pimpl->context.get();
 }
 
+void common_init_result::share_threads(llama_context * other) {
+    pimpl->threadpools.share(other);
+}
+
 common_sampler * common_init_result::sampler(llama_seq_id seq_id) {
     if (seq_id < 0 || seq_id >= (int) pimpl->samplers.size()) {
         return nullptr;
@@ -1860,6 +1864,12 @@ void common_threadpools::init(llama_context * ctx, const common_params & params)
     }
 
     llama_attach_threadpool(ctx, threadpool, threadpool_batch);
+}
+
+void common_threadpools::share(llama_context * other) const {
+    if (threadpool) {
+        llama_attach_threadpool(other, threadpool, threadpool_batch);
+    }
 }
 
 //
