@@ -396,6 +396,38 @@ func runAnyModelTests()
         expectEqual(try plan(try MadeUpModel.glmFlash.info(), .apple("Apple M5 Pro", 24)).strategy, .fromDisk, "never with experts")
     }
 
+    test("Any model: from the SSD the graphics chip reads the prompts only when that is switched on and the engine can")
+    {
+        let mac = MadeUpMac.apple("Apple M4", 16)
+        for info in [try MadeUpModel.glmFlash.info(), try realModel(as: "qwen4exp")]
+        {
+            let usual = try plan(info, mac)
+            expect(usual.strategy == .fromDisk && usual.chipReadsFrom == 0, "not with an engine that does not list it")
+            var budget = try mac.budget()
+            budget.chipReadsFrom = 64
+            var made = FitCalculator.plan(info: info, budget: budget)
+            expect(made.strategy == .fromDisk && made.chipReadsFrom == 64 && made.chipReadingBytes > 256 * MB, "\(made.chipReadingBytes / MB)")
+            expect(made.ramBytes <= FitCalculator.diskRoom(budget).limit && made.keptBytes <= usual.keptBytes, "\(made.keptBytes / MB)")
+
+            var options = EngineArguments.Options(modelPath: "/m.gguf", port: 1, contextLength: made.contextLength, gpuLayers: made.gpuLayers)
+            EngineArguments.follow(made, options: &options)
+            var able = EngineCapabilities()
+            able.flags = ["--moe-disk-mib", "--moe-disk-gpu-from", "--cpu-moe", "--no-repack", "--device"]
+            let engine = try mac.engine().engine
+            let words = EngineArguments.build(engine: engine, options: options, capabilities: able).joined(separator: " ")
+            expect(words.contains("--n-gpu-layers 99 --cpu-moe --moe-disk-gpu-from 64 --moe-disk-mib \(made.keptBytes / MB)") && !words.contains("--device"), words)
+            able.flags.remove("--moe-disk-gpu-from")
+            let older = EngineArguments.build(engine: engine, options: options, capabilities: able).joined(separator: " ")
+            expect(older.contains("--n-gpu-layers 0") && !older.contains("gpu-from") && !older.contains("--cpu-moe"), older)
+
+            //Errors of the graphics chip leave the same way without it
+            var known = info
+            known.tried = [PastRun(made, failure: .graphics)]
+            made = FitCalculator.plan(info: known, budget: budget)
+            expect(made.verdict != .tooBig && made.chipReadsFrom == 0, made.way)
+        }
+    }
+
     test("Any model: says when other apps hold the memory it needs, and when the engine went on without drafting")
     {
         let mac = MadeUpMac.apple("Apple M5 Pro", 24)

@@ -52,6 +52,7 @@ enum FitNumbers
     static let DISK_LEAST_PART: UInt64 = 8 //Keeping less than an eighth was never tried
     static let DISK_READING_STEP = 2048
     static let DISK_TRIED: Set<String> = ["qwen4exp"]
+    static let CHIP_READS_FROM = 0 //In the SSD mode the graphics chip reads prompts in batches of this many tokens or more, the engine takes 32 as the least. 0 is off, until it has been checked
     static let SPARE_LEAST_BYTES: UInt64 = 256 * MEGABYTE
     static let SPARE_MOST_BYTES: UInt64 = 2 << 30
     static let POINTS_LEAST = 4 //A turn makes up to three. With these a reply can be made again and the last message changed without reading the chat again
@@ -192,6 +193,7 @@ struct MemoryBudget: Equatable
     var setAsideBytes: UInt64 = 0 //Used by the picture reader, and counted in every sum
     var expertTuning: ArchitectureTuning? //Use tuning(for:), which knows when these apply
     var readsExperts = false //True when the engine can read experts from the SSD as they are needed
+    var chipReadsFrom = 0 //Then the graphics chip can read the prompts, 0 for not
 
     static let MEGABYTE: UInt64 = 1024 * 1024
     static let GIGABYTE: UInt64 = 1024 * 1024 * 1024
@@ -296,6 +298,8 @@ struct LoadEstimate: Equatable
     var readingStep: Int?
     var tierBytes: UInt64 = 0 //Part of gpuBytes
     var keptBytes: UInt64 = 0 //Experts held in memory when the rest are read from the SSD
+    var chipReadsFrom = 0
+    var chipReadingBytes: UInt64 = 0
     var pictures: PicturePlan?
     var picturesLeftOut: String?
     var advice = "" //What would work instead, when this does not
@@ -602,6 +606,12 @@ enum FitCalculator
         return (min(budget.ramBytes / 100 * FitNumbers.DISK_SHARE_PERCENT, budget.gpuBytes), max(budget.ramBytes / 100 * FitNumbers.DISK_KEPT_PERCENT, rest))
     }
 
+    //The graphics chip's own working memory, and one layer's experts copied there. From the source, not yet measured
+    static func chipReadingBytes(_ info: GGUFInfo, working: UInt64) -> UInt64
+    {
+        working + (layout(of: info).expertBytes.max() ?? 0)
+    }
+
     static func fromDisk(info: GGUFInfo, contextLength: Int, budget: MemoryBudget, flashAttention: Bool) -> LoadEstimate
     {
         var estimate = self.estimate(info: info, contextLength: contextLength, gpuLayers: 0, budget: budget, flashAttention: flashAttention)
@@ -618,7 +628,9 @@ enum FitCalculator
         let saved = savedBytes(info, contextLength: contextLength)
         estimate.contextBytes = UInt64(Double(sumOfCache(contextLength)) * max(learned.cache, 1))
         let working = UInt64(Double(sumOfWorking(contextLength)) * max(learned.working, 1))
-        let used = info.sharedRead + layout.chunkExpertBytes + estimate.contextBytes + working + saved + FitNumbers.HOST_OVERHEAD_BYTES + budget.setAsideBytes
+        estimate.chipReadsFrom = info.hasFailed(.graphics) ? 0 : budget.chipReadsFrom
+        estimate.chipReadingBytes = estimate.chipReadsFrom > 0 ? chipReadingBytes(info, working: sumOfWorking(contextLength)) : 0
+        let used = info.sharedRead + layout.chunkExpertBytes + estimate.contextBytes + working + estimate.chipReadingBytes + saved + FitNumbers.HOST_OVERHEAD_BYTES + budget.setAsideBytes
         let (room, most) = diskRoom(budget)
         let limit = min(room, info.memoryCeiling ?? room)
         let least = min(max(FitNumbers.DISK_LEAST_BYTES, experts / FitNumbers.DISK_LEAST_PART), experts)
@@ -628,7 +640,7 @@ enum FitCalculator
         estimate.keptBytes = kept
         estimate.readingStep = FitNumbers.DISK_READING_STEP
         estimate.weightsBytes = info.sharedRead + layout.chunkExpertBytes + kept
-        estimate.overheadBytes = working + saved + FitNumbers.HOST_OVERHEAD_BYTES
+        estimate.overheadBytes = working + estimate.chipReadingBytes + saved + FitNumbers.HOST_OVERHEAD_BYTES
         estimate.gpuBytes = used + kept
         estimate.ramBytes = used + kept
         if kept < least

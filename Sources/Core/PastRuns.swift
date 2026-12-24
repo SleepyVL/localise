@@ -39,7 +39,7 @@ struct PastRun: Codable, Equatable
         way = estimate.way
         contextLength = estimate.contextLength
         asked = estimate.asked
-        usedGraphics = !estimate.strategy.nothingOnCard
+        usedGraphics = !estimate.strategy.nothingOnCard || estimate.chipReadsFrom > 0
         step = estimate.readingStep ?? Int(FitNumbers.BATCH_SLOTS)
         flash = estimate.flashAttention
         unified = estimate.unified
@@ -148,6 +148,7 @@ struct PastRuns: Codable, Equatable
         var run = PastRun(estimate)
         (run.cacheBytes, run.workingBytes) = (report.cacheBytes, report.workingBytes)
         //The plan adds the copied weight itself, and counts the processor's buffer apart
+        if estimate.chipReadsFrom > 0 { run.workingBytes = report.workingBytes - report.cardWorkingBytes }
         if estimate.strategy == .mostlyOnChip { run.workingBytes = report.cardWorkingBytes - min(report.cardWorkingBytes, estimate.copiedBytes) }
         files[key]?.removeAll { $0.failure != nil && $0.failure != .slow && $0.replying != true && run.disproves($0) }
         if let index = files[key]?.firstIndex(where: { $0.failure == nil && $0.sameRun(run) })
@@ -222,7 +223,7 @@ extension GGUFInfo
         let failed = past + tried
         if !estimate.strategy.nothingOnCard, failed.contains(where: { $0.failure == .graphics }) { return true }
         //On Apple silicon the ways that use the graphics chip fill the same memory
-        func alike(_ run: PastRun) -> Bool { run.stopsMemoryAsk && (run.way == estimate.way || estimate.unified && run.usedGraphics && !estimate.strategy.nothingOnCard) }
+        func alike(_ run: PastRun) -> Bool { run.stopsMemoryAsk && (run.way == estimate.way || estimate.unified && run.usedGraphics && run.way != LoadStrategy.fromDisk.rawValue && !estimate.strategy.nothingOnCard) }
         guard let least = failed.filter(alike).map({ Double($0.asked) }).min() else { return false }
         //Only this press of Open gives a way up. What is remembered just asks for less
         let tries = tried.filter(alike).count

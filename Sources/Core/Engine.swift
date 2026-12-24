@@ -260,6 +260,7 @@ struct Engine: Equatable, Identifiable
         budget.expertTuning = expertTuning(capabilities: capabilities, pool: pool, ramBytes: ramBytes, cards: cards)
         budget.pictures = pictureTuning
         budget.readsExperts = budget.unified && capabilities.flags.contains(EngineArguments.READ_EXPERTS)
+        if budget.readsExperts, capabilities.flags.isSuperset(of: [EngineArguments.CHIP_READS, "--cpu-moe"]) { budget.chipReadsFrom = FitNumbers.CHIP_READS_FROM }
         return budget
     }
 
@@ -603,6 +604,7 @@ enum EngineArguments
         var pictures: PicturePlan?
         var keptBytes: UInt64 = 0 //Experts to hold in memory, reading the others from the SSD
         var readingStep: Int?
+        var chipReadsFrom = 0 //The least tokens in a batch that the graphics chip reads in the SSD mode, 0 for none
         var avoidsGraphics = false //Not even for reading prompts
         var staysInFile = false //Not copied out of the file, so that macOS can drop its pages
         var promptCacheBytes: UInt64? //Room for chats that are not open, nil for the engine's own choice
@@ -613,13 +615,14 @@ enum EngineArguments
     static let PROMPT_CACHE = "--cache-ram"
     static let SAVED_POINTS = "--ctx-checkpoints"
     static let READ_EXPERTS = "--moe-disk-mib"
+    static let CHIP_READS = "--moe-disk-gpu-from"
 
     static func follow(_ estimate: LoadEstimate, options: inout Options)
     {
         (options.promptCacheBytes, options.savedPoints) = (estimate.spareBytes, estimate.savedPoints)
         options.avoidsGraphics = estimate.avoidsGraphics
         options.staysInFile = estimate.verdict == .tooBig && estimate.strategy.nothingOnCard || estimate.strategy == .mostlyOnChip
-        if estimate.strategy == .fromDisk { (options.keptBytes, options.readingStep) = (estimate.keptBytes, estimate.readingStep) }
+        if estimate.strategy == .fromDisk { (options.keptBytes, options.readingStep, options.chipReadsFrom) = (estimate.keptBytes, estimate.readingStep, estimate.chipReadsFrom) }
         guard let layout = estimate.layering else { return }
         options.layoutArgs = layout.arguments(tierBytes: estimate.tierBytes)
         if let step = estimate.readingStep { options.layoutArgs? += [READING_STEP, String(step)] }
@@ -683,11 +686,14 @@ enum EngineArguments
         extras.removeAll { layering.contains(canonical($0[0])) }
         func engineSets(_ flag: String) -> Bool { layering.contains(flag) || extras.contains { canonical($0[0]) == flag } }
 
+        let chipReads = options.keptBytes > 0 && options.chipReadsFrom > 0 && capabilities.flags.isSuperset(of: [CHIP_READS, "--cpu-moe"])
+
         var args = ["--model", options.modelPath,
                     "--host", options.host,
                     "--port", String(options.port),
                     "--ctx-size", String(options.contextLength)]
         if let layout = options.layoutArgs { args += layout }
+        else if chipReads { args += ["--n-gpu-layers", "99", "--cpu-moe", CHIP_READS, String(options.chipReadsFrom)] }
         //Some engines need more than a zero to really keep off the card
         else if options.gpuLayers <= 0, !engine.cpuOnlyArgs.isEmpty { args += engine.cpuOnlyArgs }
         else
