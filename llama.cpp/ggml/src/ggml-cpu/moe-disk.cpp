@@ -50,6 +50,7 @@ struct ggml_moe_disk_tensor
     size_t       size;  //Of one expert
     int          file;
     size_t       offset;
+    int          direct; //The same file, but read past the file cache
 };
 
 enum piece_state : uint8_t
@@ -92,13 +93,32 @@ struct disk_layer
     std::vector<std::atomic<uint8_t>> state; //Of each piece, by tensor and then expert
     std::vector<int32_t>              turn;  //The experts of this product, the ones in memory first
 
+    //For prompts that the graphics chip reads: pieces read ahead into the file's own pages, and which experts the last batch used
+    std::vector<std::atomic<uint8_t>> early;
+    std::vector<uint8_t>              used;
+
     std::vector<int> held;
     std::vector<int> guessed; //1: read early for this product, 2: that was wrong, so it goes first after the next guess
     std::vector<std::list<std::pair<disk_layer *, int32_t>>::iterator> place;
 };
 
+//Reads the next layer's experts while the graphics chip works on this one's, likely ones first, until it is known which are needed
+struct ahead_reader
+{
+    std::vector<std::thread> threads;
+    std::mutex               lock;
+    std::condition_variable  work;
+    std::deque<disk_piece>   todo;
+    std::deque<disk_piece>   done;   //Copied, so their pages can go
+    disk_layer             * layer = nullptr;
+    size_t                   n_copied = 0; //Tensors of the layer
+    bool                     stop = false;
+};
+
 struct ggml_moe_disk
 {
+    ahead_reader ahead_reads;
+
     size_t asked  = 0; //Bytes of experts to keep, as asked for
     size_t budget = 0; //The same, less what was given up because the Mac ran short of memory
     size_t least  = 0;
@@ -220,18 +240,23 @@ static void watch_memory(ggml_moe_disk * disk)
 }
 
 //The pages an expert shares with its neighbours are left alone
-static void drop(const disk_layer * layer, int32_t expert)
+static void drop(const ggml_moe_disk_tensor * t, int32_t expert)
 {
     const size_t page = page_size();
+    const uintptr_t start = (uintptr_t) t->data + t->size*expert;
+    const uintptr_t first = (start + page - 1) & ~(page - 1);
+    const uintptr_t last  = (start + t->size)  & ~(page - 1);
+    if (last > first)
+    {
+        msync((void *) first, last - first, MS_SYNC | MS_INVALIDATE);
+    }
+}
+
+static void drop(const disk_layer * layer, int32_t expert)
+{
     for (const auto & t : layer->tensors)
     {
-        const uintptr_t start = (uintptr_t) t->data + t->size*expert;
-        const uintptr_t first = (start + page - 1) & ~(page - 1);
-        const uintptr_t last  = (start + t->size)  & ~(page - 1);
-        if (last > first)
-        {
-            msync((void *) first, last - first, MS_SYNC | MS_INVALIDATE);
-        }
+        drop(t.get(), expert);
     }
 }
 
@@ -398,7 +423,7 @@ static void help(ggml_moe_disk * disk)
 }
 
 //Reads whole pages, as only those can go straight from the SSD to where they are wanted
-static bool read_piece(ggml_moe_disk * disk, const ggml_moe_disk_tensor * t, int32_t expert, char * to)
+static bool read_piece(ggml_moe_disk * disk, const ggml_moe_disk_tensor * t, int32_t expert, char * to, int file)
 {
     const size_t page  = page_size();
     const size_t start = t->offset + t->size*expert;
@@ -407,7 +432,7 @@ static bool read_piece(ggml_moe_disk * disk, const ggml_moe_disk_tensor * t, int
     size_t at = first;
     while (at < start + t->size)
     {
-        const ssize_t n = pread(t->file, to + (at - first), last - at, (off_t) at);
+        const ssize_t n = pread(file, to + (at - first), last - at, (off_t) at);
         if (n < 0 && errno == EINTR)
         {
             continue;
@@ -450,7 +475,7 @@ static bool read_next(ggml_moe_disk * disk, std::unique_lock<std::mutex> & hold,
         PROFILE(if (disk->n_reading == 0) { began = ggml_time_us(); })
         disk->n_reading++;
         hold.unlock();
-        const bool ok = read_piece(disk, piece.tensor, piece.expert, to);
+        const bool ok = read_piece(disk, piece.tensor, piece.expert, to, piece.tensor->file);
         if (!ok)
         {
             GGML_ABORT("moe disk: could not read the model's file: %s", strerror(errno));
@@ -1014,6 +1039,104 @@ void ggml_moe_disk_guess_next(const void * data, const int32_t * experts, int64_
     guess(data, experts, n, true);
 }
 
+enum early_state : uint8_t
+{
+    EARLY_NOT,
+    EARLY_BUSY,
+    EARLY_READY,
+    EARLY_COPIED, //Read past the file cache, so there is nothing to let go of
+};
+
+static const int N_AHEAD_THREADS = 2; //More do not make an SSD faster
+static const int N_COPY_THREADS  = 4;
+
+static std::atomic<uint8_t> & early_of(const ggml_moe_disk_tensor * t, int32_t expert)
+{
+    return t->layer->early[t->index*t->layer->held.size() + expert];
+}
+
+static void read_ahead(ggml_moe_disk * disk)
+{
+    ahead_reader & ahead = disk->ahead_reads;
+    std::unique_lock<std::mutex> hold(ahead.lock);
+    while (!ahead.stop)
+    {
+        if (!ahead.todo.empty())
+        {
+            const disk_piece piece = ahead.todo.front();
+            ahead.todo.pop_front();
+            hold.unlock();
+            uint8_t now = EARLY_NOT;
+            std::atomic<uint8_t> & state = early_of(piece.tensor, piece.expert);
+            if (state.compare_exchange_strong(now, EARLY_BUSY, std::memory_order_acq_rel))
+            {
+                ask_for(disk, piece.tensor, piece.expert);
+                touch(piece.tensor, piece.expert, 0, 1);
+                state.store(EARLY_READY, std::memory_order_release);
+            }
+            hold.lock();
+        }
+        else if (!ahead.done.empty())
+        {
+            const disk_piece piece = ahead.done.front();
+            ahead.done.pop_front();
+            hold.unlock();
+            drop(piece.tensor, piece.expert);
+            hold.lock();
+        }
+        else
+        {
+            ahead.work.wait(hold);
+        }
+    }
+}
+
+//The lock is held
+static void start_ahead(ggml_moe_disk * disk, disk_layer * layer)
+{
+    ahead_reader & ahead = disk->ahead_reads;
+    ahead.layer    = layer;
+    ahead.n_copied = 0;
+    ahead.todo.clear();
+    const int32_t n_expert = (int32_t) layer->held.size();
+    if (layer->early.empty())
+    {
+        layer->early = std::vector<std::atomic<uint8_t>>(layer->tensors.size()*n_expert);
+        layer->used.assign(n_expert, 0);
+    }
+    for (auto & state : layer->early)
+    {
+        state.store(EARLY_NOT, std::memory_order_relaxed);
+    }
+    for (int likely = 1; likely >= 0; likely--)
+    {
+        for (const auto & t : layer->tensors)
+        {
+            for (int32_t i = 0; i < n_expert; i++)
+            {
+                if (!layer->held[i] && layer->used[i] == likely)
+                {
+                    ahead.todo.push_back({ t.get(), i });
+                }
+            }
+        }
+    }
+}
+
+static disk_layer * layer_after(ggml_moe_disk * disk, const disk_layer * layer)
+{
+    bool found = false;
+    for (const auto & l : disk->layers)
+    {
+        if (found && !l->tensors.empty())
+        {
+            return l.get();
+        }
+        found = found || l.get() == layer;
+    }
+    return nullptr;
+}
+
 bool ggml_moe_disk_copy(const void * data, const uint8_t * used, void * to)
 {
     ggml_moe_disk_tensor * tensor = ggml_moe_disk_find(data);
@@ -1023,27 +1146,75 @@ bool ggml_moe_disk_copy(const void * data, const uint8_t * used, void * to)
     }
     disk_layer    * layer = tensor->layer;
     ggml_moe_disk * disk  = layer->disk;
+    ahead_reader  & ahead = disk->ahead_reads;
     watch_memory(disk);
     PROFILE(const int64_t from = ggml_time_us();)
 
     const int32_t n_expert = (int32_t) layer->held.size();
-    std::atomic<int32_t> next{0};
+    {
+        std::lock_guard<std::mutex> hold(ahead.lock);
+        for (size_t i = ahead.threads.size(); i < N_AHEAD_THREADS; i++)
+        {
+            ahead.threads.emplace_back(read_ahead, disk);
+        }
+        if (ahead.layer != layer)
+        {
+            start_ahead(disk, layer);
+        }
+        if (ahead.n_copied == 0)
+        {
+            //From here on only what is needed, and this tensor's pieces are read below
+            std::deque<disk_piece> needed;
+            for (const disk_piece & piece : ahead.todo)
+            {
+                if (used[piece.expert] && piece.tensor != tensor)
+                {
+                    needed.push_back(piece);
+                }
+            }
+            ahead.todo.swap(needed);
+            std::copy(used, used + n_expert, layer->used.begin());
+        }
+    }
+    ahead.work.notify_all();
+
+    //What is there already goes first, while the rest is still coming
+    std::vector<int32_t> order;
+    for (const bool here : { true, false })
+    {
+        for (int32_t i = 0; i < n_expert; i++)
+        {
+            if (used[i] && here == (layer->held[i] || early_of(tensor, i).load(std::memory_order_acquire) == EARLY_READY))
+            {
+                order.push_back(i);
+            }
+        }
+    }
+    std::atomic<size_t> next{0};
     const auto copy = [&]
     {
         static thread_local std::unique_ptr<char, decltype(&free)> page_aligned(nullptr, free);
         static thread_local size_t n_aligned = 0;
         const size_t page = page_size();
         const size_t most = (tensor->size + 2*page - 1) & ~(page - 1);
-        for (int32_t i = next++; i < n_expert; i = next++)
+        for (size_t k = next++; k < order.size(); k = next++)
         {
-            if (!used[i])
-            {
-                continue;
-            }
+            const int32_t i = order[k];
             char * place = (char *) to + tensor->size*i;
+            std::atomic<uint8_t> & early = early_of(tensor, i);
             if (layer->held[i] && state_of(tensor, i).load(std::memory_order_acquire) == PIECE_READY)
             {
                 memcpy(place, ggml_moe_disk_data(tensor, i), tensor->size);
+                continue;
+            }
+            uint8_t now = EARLY_NOT;
+            if (!early.compare_exchange_strong(now, EARLY_BUSY, std::memory_order_acq_rel))
+            {
+                while (early.load(std::memory_order_acquire) == EARLY_BUSY)
+                {
+                    std::this_thread::yield();
+                }
+                memcpy(place, tensor->data + tensor->size*i, tensor->size);
                 continue;
             }
             if (n_aligned < most)
@@ -1053,16 +1224,16 @@ bool ggml_moe_disk_copy(const void * data, const uint8_t * used, void * to)
                 page_aligned.reset((char *) room);
                 n_aligned = most;
             }
-            if (!read_piece(disk, tensor, i, page_aligned.get()))
+            if (!read_piece(disk, tensor, i, page_aligned.get(), tensor->direct))
             {
                 GGML_ABORT("moe disk: could not read the model's file: %s", strerror(errno));
             }
             memcpy(place, page_aligned.get() + ((tensor->offset + tensor->size*i) & (page - 1)), tensor->size);
+            early.store(EARLY_COPIED, std::memory_order_release);
         }
     };
-    //One of them copies what is held while the others wait for the SSD
     std::vector<std::thread> others;
-    for (int i = 0; i < 3; i++)
+    for (int i = 1; i < N_COPY_THREADS; i++)
     {
         others.emplace_back(copy);
     }
@@ -1071,6 +1242,32 @@ bool ggml_moe_disk_copy(const void * data, const uint8_t * used, void * to)
     {
         t.join();
     }
+
+    {
+        std::lock_guard<std::mutex> hold(ahead.lock);
+        if (++ahead.n_copied == layer->tensors.size())
+        {
+            for (const auto & t : layer->tensors)
+            {
+                for (int32_t i = 0; i < n_expert; i++)
+                {
+                    const uint8_t state = early_of(t.get(), i).load(std::memory_order_acquire);
+                    if (!layer->held[i] && (state == EARLY_READY || state == EARLY_BUSY))
+                    {
+                        ahead.done.push_back({ t.get(), i });
+                    }
+                }
+            }
+            disk_layer * after = layer_after(disk, layer);
+            ahead.layer = nullptr;
+            ahead.todo.clear();
+            if (after)
+            {
+                start_ahead(disk, after);
+            }
+        }
+    }
+    ahead.work.notify_all();
     PROFILE(ggml_disk_profile_add(GGML_DISK_PROFILE_READING, ggml_time_us() - from);)
     return true;
 }
@@ -1190,6 +1387,16 @@ bool ggml_moe_disk_add(ggml_moe_disk_t disk, int layer, const struct ggml_tensor
         fcntl(file, F_NOCACHE, 1);
     }
 
+    const int direct = open(path, O_RDONLY);
+    if (direct < 0)
+    {
+        GGML_LOG_ERROR("moe disk: could not open %s: %s\n", path, strerror(errno));
+        close(file);
+        return false;
+    }
+    fcntl(direct, F_RDAHEAD, 0);
+    fcntl(direct, F_NOCACHE, 1);
+
     while ((int) disk->layers.size() <= layer)
     {
         disk->layers.emplace_back(new disk_layer);
@@ -1205,7 +1412,7 @@ bool ggml_moe_disk_add(ggml_moe_disk_t disk, int layer, const struct ggml_tensor
     }
     GGML_ASSERT(l->held.size() == n_expert && l->tensors.size() < 31);
 
-    ggml_moe_disk_tensor * t = new ggml_moe_disk_tensor { l, (int) l->tensors.size(), (char *) tensor->data, tensor->nb[2], file, offset };
+    ggml_moe_disk_tensor * t = new ggml_moe_disk_tensor { l, (int) l->tensors.size(), (char *) tensor->data, tensor->nb[2], file, offset, direct };
     l->tensors.emplace_back(t);
     l->size += t->size;
     l->state = std::vector<std::atomic<uint8_t>>(l->tensors.size()*n_expert);
@@ -1238,6 +1445,15 @@ void ggml_moe_disk_free(ggml_moe_disk_t disk)
         disk->stop = true;
         disk->work.notify_all();
     }
+    {
+        std::lock_guard<std::mutex> hold(disk->ahead_reads.lock);
+        disk->ahead_reads.stop = true;
+        disk->ahead_reads.work.notify_all();
+    }
+    for (std::thread & t : disk->ahead_reads.threads)
+    {
+        t.join();
+    }
     if (disk->helper.joinable())
     {
         disk->helper.join();
@@ -1260,6 +1476,7 @@ void ggml_moe_disk_free(ggml_moe_disk_t disk)
                 registry_version.fetch_add(1, std::memory_order_release);
                 n_registered.fetch_sub(1);
                 close(t->file);
+                close(t->direct);
             }
         }
     }
