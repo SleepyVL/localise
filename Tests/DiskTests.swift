@@ -115,6 +115,10 @@ func runDiskTests()
         expectEqual(EngineTuning.diskThreads(fast: 4, physical: 10), 8)
         expectEqual(EngineTuning.diskThreads(fast: 4, physical: 8), 6)
         expectEqual(EngineTuning.diskThreads(fast: 4, physical: 4), 4)
+        expectEqual(EngineTuning.diskThreads(fast: 5, physical: 15), 8)
+        expectEqual(EngineTuning.diskThreads(fast: 12, physical: 16), 12)
+        expectEqual(EngineTuning.diskReaders(fast: 4, physical: 10), 8)
+        expectEqual(EngineTuning.diskReaders(fast: 5, physical: 15), 13)
     }
 
     test("From the SSD: with a picture file there is still room, and without it if not")

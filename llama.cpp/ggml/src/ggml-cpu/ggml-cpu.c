@@ -198,6 +198,9 @@ static int sched_yield (void) {
 #if defined(__FreeBSD__)
 #include <pthread_np.h>
 #endif
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
 
 typedef void * thread_ret_t;
 
@@ -2967,7 +2970,12 @@ static bool ggml_thread_apply_priority(int32_t prio) {
     }
 
     if (prio == GGML_SCHED_PRIO_NORMAL) {
-        // Keep inherited policy/priority
+        // someone waits for the result, so go before background work, but after what is on the screen
+        static _Thread_local bool asked = false;
+        if (!asked) {
+            asked = true;
+            pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+        }
         return true;
     }
 

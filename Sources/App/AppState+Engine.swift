@@ -342,6 +342,7 @@ extension AppState
         options.modelName = settings.serverExposed ? model.displayName : nil
         //The user's figure, then the engine's, then this Mac's fast cores
         options.threads = threads(engine: engine, model: model, estimate: estimate)
+        if estimate.strategy == .fromDisk, settings.threads == nil { options.readingThreads = EngineTuning.diskReaders() }
         options.cpuExpertLayers = estimate.cpuExpertLayers
         options.blockCount = blockCount
         options.pictures = estimate.pictures

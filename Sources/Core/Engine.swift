@@ -176,8 +176,16 @@ enum EngineTuning
     //Reading experts from the SSD was fastest on 8 of the 10 cores of an M4
     static func diskThreads(fast: Int = fastCores(), physical: Int = physicalCores()) -> Int
     {
+        max(fast, min(physical - 2, DISK_WRITERS))
+    }
+
+    //Reading a long message gains from every core
+    static func diskReaders(fast: Int = fastCores(), physical: Int = physicalCores()) -> Int
+    {
         max(fast, physical - 2)
     }
+
+    static let DISK_WRITERS = 8 //More were no faster on an M5 Pro, and slower when other apps were busy
 }
 
 struct Engine: Equatable, Identifiable
@@ -592,6 +600,7 @@ enum EngineArguments
         var flashAttention: Bool?
         var apiKey: String? //Goes in the environment, as other users can read the command line
         var threads: Int?
+        var readingThreads: Int?
         var cpuExpertLayers = 0
         var blockCount = 0
         var loadDetail = true
@@ -745,6 +754,7 @@ enum EngineArguments
         {
             extras.removeAll { canonical($0[0]) == "--threads" }
             args += ["--threads", String(threads)]
+            if let reading = options.readingThreads, reading > threads, capabilities.supports("--threads-batch"), !engineSets("--threads-batch") { args += ["--threads-batch", String(reading)] }
         }
 
         if capabilities.supports("--no-webui") { args += ["--no-webui"] }
