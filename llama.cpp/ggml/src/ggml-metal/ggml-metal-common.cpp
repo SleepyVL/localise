@@ -46,7 +46,11 @@ bool ggml_metal_op_mul_mat_id_use_mm(const struct ggml_tensor * op, bool has_sim
     const int64_t ne02 = op->src[0]->ne[2];
     const int64_t ne21 = op->src[2]->ne[1];
 
-    return has_simdgroup_mm && ne00 >= 64 && ne02 <= 1024 && ne21 >= 32;
+    // kernel_mul_mm_id_map0 is only there for these numbers of experts used, and needs this much threadgroup memory
+    const int64_t ne20 = op->src[2]->ne[0];
+    const bool has_map0 = ne20 == 1 || ne20 == 2 || ne20 == 4 || ne20 == 5 || ne20 == 6 || ne20 == 8 || ne20 == 9 || ne20 == 10 || ne20 == 16 || ne20 == 22;
+
+    return has_simdgroup_mm && ne00 >= 64 && ne02 <= 1024 && ne21 >= 32 && has_map0 && ne02*(8 + 2*ne20) <= 32768;
 }
 
 // the most src1 rows of the few-row MMA kernels
