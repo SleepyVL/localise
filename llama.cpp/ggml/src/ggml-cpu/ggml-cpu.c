@@ -16,6 +16,7 @@
 #include "common.h"
 #include "tiled/tiled.h"
 #include "moe-disk.h"
+#include "file-guard.h"
 
 #if defined(_MSC_VER) || defined(__MINGW32__)
 #include <malloc.h> // using malloc.h with MSC/MINGW
@@ -3729,6 +3730,9 @@ enum ggml_status ggml_graph_compute(struct ggml_cgraph * cgraph, struct ggml_cpl
     clear_numa_thread_affinity();
 
     enum ggml_status ret = threadpool->ec;
+    if (ggml_file_guard_broken()) {
+        ret = GGML_STATUS_FAILED;
+    }
 
     if (disposable_threadpool) {
         ggml_threadpool_free(threadpool);

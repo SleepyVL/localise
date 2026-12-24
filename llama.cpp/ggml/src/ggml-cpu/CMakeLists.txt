@@ -41,6 +41,8 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
         ggml-cpu/amx/amx.h
         ggml-cpu/amx/mmq.cpp
         ggml-cpu/amx/mmq.h
+        ggml-cpu/file-guard.cpp
+        ggml-cpu/file-guard.h
         ggml-cpu/moe-disk.cpp
         ggml-cpu/moe-disk.h
         ggml-cpu/tiled/tiled.cpp
