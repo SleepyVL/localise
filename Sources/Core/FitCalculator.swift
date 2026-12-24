@@ -538,6 +538,13 @@ enum FitCalculator
     }
 
     //The model file is only ever read, so macOS never has to write any of it back to the SSD
+    //All the memory for the load, and the most of it that may hold experts
+    static func diskRoom(_ budget: MemoryBudget) -> (limit: UInt64, most: UInt64)
+    {
+        let rest = budget.ramBytes > FitNumbers.DISK_LEAVES_BYTES ? budget.ramBytes - FitNumbers.DISK_LEAVES_BYTES : 0
+        return (min(budget.ramBytes / 100 * FitNumbers.DISK_SHARE_PERCENT, budget.gpuBytes), max(budget.ramBytes / 100 * FitNumbers.DISK_KEPT_PERCENT, rest))
+    }
+
     static func fromDisk(info: GGUFInfo, contextLength: Int, budget: MemoryBudget, flashAttention: Bool) -> LoadEstimate
     {
         var estimate = self.estimate(info: info, contextLength: contextLength, gpuLayers: 0, budget: budget, flashAttention: flashAttention)
@@ -553,26 +560,26 @@ enum FitCalculator
         estimate.contextBytes = UInt64(Double(sumOfCache(contextLength)) * max(learned.cache, 1))
         let working = UInt64(Double(sumOfWorking(contextLength)) * max(learned.working, 1))
         let used = info.sharedRead + layout.chunkExpertBytes + estimate.contextBytes + working + FitNumbers.HOST_OVERHEAD_BYTES + budget.setAsideBytes
-        let limit = min(budget.ramBytes / 100 * FitNumbers.DISK_SHARE_PERCENT, budget.gpuBytes)
+        let (limit, most) = diskRoom(budget)
         let least = min(max(FitNumbers.DISK_LEAST_BYTES, experts / FitNumbers.DISK_LEAST_PART), experts)
-        let most = max(budget.ramBytes / 100 * FitNumbers.DISK_KEPT_PERCENT, budget.ramBytes > FitNumbers.DISK_LEAVES_BYTES ? budget.ramBytes - FitNumbers.DISK_LEAVES_BYTES : 0)
         let kept = min(limit > used ? limit - used : 0, experts, most) / MemoryBudget.MEGABYTE * MemoryBudget.MEGABYTE
 
         estimate.strategy = .fromDisk
         estimate.keptBytes = kept
         estimate.readingStep = FitNumbers.DISK_READING_STEP
-        estimate.weightsBytes = info.sharedRead + kept
+        estimate.weightsBytes = info.sharedRead + layout.chunkExpertBytes + kept
         estimate.overheadBytes = working + FitNumbers.HOST_OVERHEAD_BYTES
         estimate.gpuBytes = used + kept
         estimate.ramBytes = used + kept
         if kept < least
         {
             estimate.verdict = .tooBig
-            estimate.notes = ["Even reading parts of it from the SSD, it needs about \(ByteText.string(used + least)) of memory and this Mac can spare about \(ByteText.string(limit))."]
+            estimate.notes = [used + least > limit ? "Even reading parts of it from the SSD, it needs about \(ByteText.string(used + least)) of memory and this Mac can spare about \(ByteText.string(limit))."
+                                                   : "This Mac could keep only \(ByteText.string(kept)) of its \(ByteText.string(experts)) of experts in memory. Nearly every word would wait for the SSD."]
             return estimate
         }
         estimate.verdict = .partlyOnCPU
-        estimate.notes = ["This model is bigger than this Mac's memory. Localise keeps \(ByteText.string(kept)) of its experts in memory and reads the others from the SSD when they are needed. It only reads the model and never writes to it, and reading does not wear an SSD the way writing does.",
+        estimate.notes = ["This model is bigger than the memory this Mac can give it. Localise keeps \(ByteText.string(kept)) of its experts in memory and reads the others from the SSD when they are needed. It only reads the model and never writes to it, and reading does not wear an SSD the way writing does.",
                           "Long messages and documents take a while to read. If other apps need the memory, Localise gives some back and replies get slower."]
         if !FitNumbers.DISK_TRIED.contains(info.architecture), info.speed(estimate) == nil { estimate.notes.append("This way of running has not been tried with this kind of model yet, so its speed is a guess until the first replies.") }
         return estimate
@@ -968,28 +975,20 @@ enum FitCalculator
         //Expert models are not split like this, they go to the processor whole
         if !budget.unified
         {
-            let context = choices.contextLength ?? wanted
             let experts = fixedExperts ?? 0
-            var layers = FitNumbers.SPLIT_DENSE_MODELS && !info.isMixtureOfExperts ? totalLayers - 1 : 0
-            while layers >= 0
+            for context in contexts
             {
-                let estimate = attempt(context, layers, experts)
-                if estimate.verdict != .tooBig { return estimate }
-                layers -= 1
+                var layers = FitNumbers.SPLIT_DENSE_MODELS && !info.isMixtureOfExperts ? totalLayers - 1 : 0
+                while layers >= 0
+                {
+                    let estimate = attempt(context, layers, experts)
+                    if estimate.verdict != .tooBig { return reduced(estimate, why: "so the model fits in memory") }
+                    layers -= 1
+                }
             }
         }
 
-        if canReadExperts
-        {
-            for context in contexts
-            {
-                let estimate = disk(context)
-                if estimate.verdict != .tooBig { return reduced(estimate, why: "so enough of the model stays in memory") }
-            }
-            if let estimate = whole(contexts) { return estimate }
-        }
-        //The processor needs nothing from the graphics chip, and macOS can let go of the file's pages
-        if budget.unified, info.past.contains(where: { $0.failure == .graphics || $0.failure == .memory })
+        func processorAlone() -> LoadEstimate?
         {
             for context in contexts
             {
@@ -997,7 +996,22 @@ enum FitCalculator
                 estimate.avoidsGraphics = true
                 if estimate.verdict != .tooBig { return reduced(estimate, why: "so the model fits in memory") }
             }
+            return nil
         }
+        let graphicsFailed = info.past.contains { $0.failure == .graphics }
+        if budget.unified, graphicsFailed, let estimate = processorAlone() { return estimate }
+        if canReadExperts
+        {
+            for context in contexts
+            {
+                var estimate = disk(context)
+                estimate.avoidsGraphics = graphicsFailed
+                if estimate.verdict != .tooBig { return reduced(estimate, why: "so enough of the model stays in memory") }
+            }
+            if let estimate = whole(contexts) { return estimate }
+        }
+        //The processor needs nothing from the graphics chip, and macOS can let go of the file's pages
+        if budget.unified, info.past.contains(where: { $0.failure == .memory }), let estimate = processorAlone() { return estimate }
 
         //Nothing fits. What is returned is what "Open anyway" would do, so it has to be the way that harms the Mac least
         if canReadExperts

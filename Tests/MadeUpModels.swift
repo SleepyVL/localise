@@ -89,7 +89,7 @@ struct MadeUpModel
                 add("attn_v", [width, cacheHeads[block] * value], weights == Self.MXFP4 ? Self.Q8 : weights)
                 add("attn_output", [heads * value, width], weights == Self.MXFP4 ? Self.Q8 : weights)
             }
-            else if expertLayers?.contains(block) != true { add("ssm_in", [width, saysEveryHead ? width * 6 : width * 4], weights) }
+            else if expertLayers?.contains(block) != true { add("ssm_in", [width, saysEveryHead ? width * 4 + width / 2 : width * 4], weights) }
             let holds = experts > 0 && (expertLayers?.contains(block) ?? (block >= lead))
             if holds
             {
@@ -129,7 +129,7 @@ struct MadeUpModel
     private static func every(_ blocks: Int, _ heads: Int, at layers: Set<Int>) -> [Int] { (0..<blocks).map { layers.contains($0) ? heads : 0 } }
 
     static let all: [MadeUpModel] = [gptOss("gpt-oss 20B", blocks: 24, experts: 32), gptOss("gpt-oss 120B", blocks: 36, experts: 128), glmFlash, gemma26, lfm8, lfm24, nemotron, kimi, qwen27, llama70,
-                                     granite, olmoe, unheard]
+                                     granite, graniteTiny, olmoe, unheard]
 
     static func gptOss(_ name: String, blocks: Int, experts: Int) -> MadeUpModel
     {
@@ -143,7 +143,7 @@ struct MadeUpModel
                                      vocabulary: 262_144, trained: 262_144, experts: 128, used: 8, expertWidth: 704, expertNames: ["gate_up", "down"], denseWidth: 2112,
                                      window: 1024, windowed: (0..<30).map { $0 % 6 != 5 }, keyWindowed: 256)
     static let lfm8 = MadeUpModel(name: "LFM2.5 8B A1B", architecture: "lfm2moe", blocks: 24, width: 2048, heads: 32, cacheHeads: every(24, 8, at: [2, 6, 10, 14, 18, 21]), key: 64, value: 64,
-                                  vocabulary: 65_536, trained: 128_000, experts: 32, used: 4, expertWidth: 1792, lead: 2, denseWidth: 7168, numbers: ["shortconv.l_cache": 3], stateBytes: 18 * 2048 * 2 * 4)
+                                  vocabulary: 128_000, trained: 128_000, experts: 32, used: 4, expertWidth: 1792, lead: 2, denseWidth: 7168, numbers: ["shortconv.l_cache": 3], stateBytes: 18 * 2048 * 2 * 4)
     static let lfm24 = MadeUpModel(name: "LFM2.5 24B A2B", architecture: "lfm2moe", blocks: 40, width: 2048, heads: 32, cacheHeads: every(40, 8, at: [2, 6, 10, 14, 18, 22, 26, 30, 34, 38]), key: 64, value: 64,
                                    vocabulary: 65_536, trained: 128_000, experts: 64, used: 4, expertWidth: 1536, lead: 2, denseWidth: 7168, numbers: ["shortconv.l_cache": 3], stateBytes: 30 * 2048 * 2 * 4)
     //23 layers of experts, 23 of state and 6 of attention
@@ -154,15 +154,18 @@ struct MadeUpModel
     static let kimi = MadeUpModel(name: "Kimi Linear 48B A3B", architecture: "kimi-linear", blocks: 27, width: 2304, heads: 32, cacheHeads: every(27, 1, at: [3, 7, 11, 15, 19, 23, 26]), key: 544, value: 512,
                                   vocabulary: 163_840, trained: 1_048_576, experts: 256, used: 8, expertWidth: 1024, lead: 1, denseWidth: 9216, sharedWidth: 1024,
                                   numbers: ["ssm.conv_kernel": 4, "kda.head_dim": 128], stateBytes: 20 * (3 * 3 * 4096 + 128 * 128 * 32) * 4)
-    static let qwen27 = MadeUpModel(name: "Qwen3.8 27B", architecture: "qwen35", blocks: 64, width: 5120, heads: 24, cacheHeads: (0..<64).map { $0 % 4 == 3 ? 4 : 0 }, key: 256, value: 256,
-                                    vocabulary: 248_320, trained: 262_144, denseWidth: 17_408,
-                                    numbers: ["full_attention_interval": 4, "ssm.conv_kernel": 4, "ssm.inner_size": 6144, "ssm.state_size": 128, "ssm.group_count": 48],
-                                    stateBytes: 48 * (3 * (6144 + 2 * 48 * 128) + 6144 * 128) * 4, saysEveryHead: true)
+    static let qwen27 = MadeUpModel(name: "Qwen3.8 27B", architecture: "qwen35", blocks: 65, width: 5120, heads: 24, cacheHeads: (0..<65).map { $0 % 4 == 3 || $0 == 64 ? 4 : 0 }, key: 256, value: 256,
+                                    vocabulary: 248_320, trained: 262_144, denseWidth: 17_408, draft: true,
+                                    numbers: ["full_attention_interval": 4, "ssm.conv_kernel": 4, "ssm.inner_size": 6144, "ssm.state_size": 128, "ssm.group_count": 16],
+                                    stateBytes: 48 * (3 * (6144 + 2 * 16 * 128) + 6144 * 128) * 4, saysEveryHead: true)
     static let llama70 = MadeUpModel(name: "A 70B", architecture: "llama", blocks: 80, width: 8192, heads: 64, cacheHeads: Array(repeating: 8, count: 80), key: 128, value: 128,
                                      vocabulary: 128_256, trained: 131_072, denseWidth: 28_672)
     static let granite = MadeUpModel(name: "Granite 4 32B A9B", architecture: "granitehybrid", blocks: 40, width: 4096, heads: 32, cacheHeads: every(40, 8, at: [5, 15, 25, 35]), key: 128, value: 128,
                                      vocabulary: 100_352, trained: 131_072, experts: 72, used: 10, expertWidth: 768, sharedWidth: 1536,
                                      numbers: ["ssm.conv_kernel": 4, "ssm.inner_size": 8192, "ssm.state_size": 128, "ssm.group_count": 1], stateBytes: 36 * (3 * (8192 + 256) + 8192 * 128) * 4)
+    static let graniteTiny = MadeUpModel(name: "Granite 4 Tiny 7B A1B", architecture: "granitehybrid", blocks: 40, width: 1536, heads: 12, cacheHeads: every(40, 4, at: [5, 15, 25, 35]), key: 128, value: 128,
+                                         vocabulary: 100_352, trained: 1_048_576, experts: 64, used: 6, expertWidth: 512, sharedWidth: 1024,
+                                         numbers: ["ssm.conv_kernel": 4, "ssm.inner_size": 3072, "ssm.state_size": 128, "ssm.group_count": 1], stateBytes: 36 * (3 * (3072 + 256) + 3072 * 128) * 4)
     static let olmoe = MadeUpModel(name: "OLMoE 7B A1B", architecture: "olmoe", blocks: 16, width: 2048, heads: 16, cacheHeads: Array(repeating: 16, count: 16), key: 128, value: 128,
                                    vocabulary: 50_304, trained: 4096, experts: 64, used: 8, expertWidth: 1024)
     static let unheard = MadeUpModel(name: "A kind nobody has", architecture: "zebra9moe", blocks: 48, width: 2560, heads: 20, cacheHeads: Array(repeating: 4, count: 48), key: 128, value: 128,

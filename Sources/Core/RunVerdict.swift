@@ -170,7 +170,7 @@ struct RunOutlook: Equatable
         case .expertsInMemory: return "The graphics card and the processor share it, with its experts in normal memory."
         case .splitLayers: return "\(estimate.gpuLayers) of its \(estimate.totalLayers) layers are on the graphics card and the processor does the rest."
         case .processorOnly, .processorPreferred: return "It runs on the processor."
-        case .fromDisk: return "It is bigger than this Mac's memory, so parts of it are read from the SSD as it goes."
+        case .fromDisk: return "It is bigger than the memory this Mac can give it, so parts of it are read from the SSD as it goes."
         case .tiered: return "The graphics card runs it, with its most used experts there and the others on the processor."
         }
     }
