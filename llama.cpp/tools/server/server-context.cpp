@@ -1,4 +1,8 @@
 #include "server-context.h"
+
+#ifdef GGML_DISK_PROFILE
+#include "ggml-disk-profile.h"
+#endif
 #include <atomic>
 #include <thread>
 #include "base64.hpp"
@@ -786,6 +790,9 @@ struct server_slot {
     }
 
     void print_timings() const {
+#ifdef GGML_DISK_PROFILE
+        ggml_disk_profile_print(stats.n_gen);
+#endif
         const double t_prompt_total = stats.t_prompt_ms();
         const double t_gen_total    = stats.t_gen_ms();
 

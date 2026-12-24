@@ -11,6 +11,9 @@
 #include "ggml-backend.h"
 #include "ggml-backend-impl.h"
 #include "ggml-alloc.h"
+#ifdef GGML_DISK_PROFILE
+#include "ggml-disk-profile.h"
+#endif
 #include "ggml-impl.h"
 
 #include <assert.h>
@@ -2391,6 +2394,9 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         int split_backend_id = split->backend_id;
         ggml_backend_t split_backend = sched->backends[split_backend_id];
         const int64_t t_split = timed ? ggml_time_us() : 0;
+#ifdef GGML_DISK_PROFILE
+        const int64_t t_profile = ggml_time_us();
+#endif
 
         // ensure the previous split's async work has completed before we start
         // this split, the allocator may have reused buffer regions across splits
@@ -2427,6 +2433,10 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
         }
 
         const int64_t t_compute = timed ? ggml_time_us() : 0;
+#ifdef GGML_DISK_PROFILE
+        const int64_t t_handed = ggml_time_us();
+        ggml_disk_profile_add(GGML_DISK_PROFILE_SPLIT, t_handed - t_profile);
+#endif
         if (!sched->callback_eval) {
             enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &split->graph);
             if (ec != GGML_STATUS_SUCCESS) {
@@ -2466,6 +2476,11 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             }
         }
 
+#ifdef GGML_DISK_PROFILE
+        if (ggml_backend_dev_type(ggml_backend_get_device(split_backend)) != GGML_BACKEND_DEVICE_TYPE_CPU) {
+            ggml_disk_profile_add(GGML_DISK_PROFILE_COMMIT, ggml_time_us() - t_handed);
+        }
+#endif
         if (timed) {
             times[split_id][0] += t_copies - t_split;
             times[split_id][1] += t_compute - t_copies;

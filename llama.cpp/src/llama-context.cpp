@@ -1,5 +1,9 @@
 #include "llama-context.h"
 
+#ifdef GGML_DISK_PROFILE
+#include "ggml-disk-profile.h"
+#endif
+
 #include "ggml.h"
 #include "llama-arch.h"
 #include "llama-graph.h"
@@ -2125,6 +2129,10 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     static const int times_every = getenv("LLAMA_GRAPH_TIMES") ? atoi(getenv("LLAMA_GRAPH_TIMES")) : 0;
     const int64_t t_begin = times_every ? ggml_time_us() : 0;
 
+#ifdef GGML_DISK_PROFILE
+    ggml_disk_profile_begin(ubatch.n_tokens > 8 ? 2 : cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT ? 0 : 1);
+#endif
+
     auto * res = get_gf_res_prev();
     auto * gf  = res->get_gf();
 
@@ -2188,7 +2196,18 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
 
     const int64_t t_inputs = times_every ? ggml_time_us() : 0;
 
+#ifdef GGML_DISK_PROFILE
+    ggml_disk_profile_built();
+#endif
     const auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
+#ifdef GGML_DISK_PROFILE
+    if (ggml_backend_sched_get_n_splits(sched.get()) > 1) {
+        const int64_t t_last = ggml_time_us();
+        ggml_backend_sched_synchronize(sched.get());
+        ggml_disk_profile_add(GGML_DISK_PROFILE_SPLIT, ggml_time_us() - t_last);
+    }
+    ggml_disk_profile_end(ubatch.n_tokens);
+#endif
     const int64_t t_computed = times_every ? ggml_time_us() : 0;
     if (moe_tier) {
         moe_tier->between_graphs();

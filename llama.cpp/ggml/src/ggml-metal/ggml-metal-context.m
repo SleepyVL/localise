@@ -1,6 +1,9 @@
 #import "ggml-metal-context.h"
 #import "ggml-metal-tier.h"
 
+#ifdef GGML_DISK_PROFILE
+#import "ggml-disk-profile.h"
+#endif
 #import "ggml-impl.h"
 #import "ggml-backend-impl.h"
 
@@ -369,6 +372,9 @@ void ggml_metal_synchronize(ggml_metal_t ctx) {
                 return;
             }
 
+#ifdef GGML_DISK_PROFILE
+            ggml_disk_profile_add(GGML_DISK_PROFILE_BUSY, (int64_t) ((cmd_buf.GPUEndTime - cmd_buf.GPUStartTime)*1e6));
+#endif
             [cmd_buf release];
         }
 

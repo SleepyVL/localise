@@ -16,6 +16,9 @@
 #include "common.h"
 #include "tiled/tiled.h"
 #include "moe-disk.h"
+#ifdef GGML_DISK_PROFILE
+#include "ggml-disk-profile.h"
+#endif
 
 #if defined(_MSC_VER) || defined(__MINGW32__)
 #include <malloc.h> // using malloc.h with MSC/MINGW
@@ -1941,12 +1944,24 @@ static void ggml_compute_forward_mul_mat_id(
             ggml_moe_disk_wait(on_disk, cur_a, ith, nth);
         }
 
+        const char * src0_cur = on_disk ? ggml_moe_disk_data(on_disk, cur_a) : (const char *) src0->data + cur_a * nb02;
+
+        //The tiled product finds the expert from the tensors, so it gets copies of them that say where it is
+        struct ggml_tensor * dst_cur = dst;
+        struct ggml_tensor moved_src0, moved_dst;
+        if (src0_cur != (const char *) src0->data + cur_a * nb02) {
+            moved_src0 = *src0;
+            moved_src0.data = (void *) ((uintptr_t) src0_cur - cur_a * nb02);
+            moved_dst = *dst;
+            moved_dst.src[0] = &moved_src0;
+            dst_cur = &moved_dst;
+        }
+
         // tiled takes over if profitable for this expert (see tiled.h)
-        if (ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch)) {
+        if (ggml_compute_forward_mul_mat_id_tiled(params, dst_cur, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch)) {
             continue;
         }
 
-        const char * src0_cur = (const char *) src0->data + cur_a * nb02;
         const void * wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
         const size_t row_size = ggml_row_size(vec_dot_type, ne10);
 
@@ -3412,6 +3427,12 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
 
         // TODO: move fused-op detection into ggml_graph_plan so fusion decisions are made once at planning time
         // Try fused ops, fall back to normal compute
+#ifdef GGML_DISK_PROFILE
+        const int64_t t_node = state->ith == 0 ? ggml_time_us() : 0;
+        if (state->ith == 0) {
+            ggml_moe_disk_counted = 0;
+        }
+#endif
         const int n_fused = ggml_cpu_try_fuse_ops(cgraph, node_n, &params, cplan);
         if (n_fused > 0) {
             node_n += n_fused;
@@ -3428,6 +3449,11 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
         if (node_n + 1 < cgraph->n_nodes) {
             ggml_barrier(state->threadpool);
         }
+#ifdef GGML_DISK_PROFILE
+        if (state->ith == 0) {
+            ggml_disk_profile_node(node, node->op == GGML_OP_MUL_MAT_ID && ggml_moe_disk_find(node->src[0]->data), ggml_time_us() - t_node, ggml_moe_disk_counted);
+        }
+#endif
     }
 
 #ifdef GGML_USE_OPENMP

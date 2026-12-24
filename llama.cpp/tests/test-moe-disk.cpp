@@ -180,9 +180,16 @@ static void test(ggml_type type, size_t skew)
 
 int main()
 {
-    test(GGML_TYPE_Q4_K, 0);
-    test(GGML_TYPE_Q5_K, 4096 + 32);
-    test(GGML_TYPE_F32,  16384*3 + 64);
+    //Through the file cache, and past it with threads that only read
+    for (const char * readers : { "0", "1", "5" })
+    {
+        setenv("LLAMA_MOE_DISK_READERS", readers, 1);
+        setenv("LLAMA_MOE_DISK_COMPUTE_READS", readers[0] == '5' ? "1" : "0", 1);
+        printf("%s readers\n", readers);
+        test(GGML_TYPE_Q4_K, 0);
+        test(GGML_TYPE_Q5_K, 4096 + 32);
+        test(GGML_TYPE_F32,  16384*3 + 64);
+    }
     printf(n_bad ? "%d checks failed\n" : "every check passed\n", n_bad);
     return n_bad ? 1 : 0;
 }
