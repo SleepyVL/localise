@@ -176,7 +176,8 @@ struct PastRuns: Codable, Equatable
         //A reply that broke off has figures too, but it is no success
         guard message.error == nil, let stats = message.stats else { return }
         let (made, tokens, speed) = (PastRun(estimate), stats.predictedTokens, stats.tokensPerSecond)
-        if tokens > 0 { files[key]?.removeAll { $0.replying == true && made.disproves($0) } }
+        let readByChip = estimate.chipReadsFrom == 0 || stats.promptTokens >= estimate.chipReadsFrom //From the SSD the chip only reads the longer messages
+        if tokens > 0 { files[key]?.removeAll { $0.replying == true && made.disproves($0) && (readByChip || $0.failure != .graphics) } }
         guard tokens >= PastRun.WORTH_COUNTING, speed.isFinite, speed > 0,
               let index = files[key]?.firstIndex(where: { $0.failure == nil && $0.sameRun(made) }) else { return }
         var run = files[key]![index]

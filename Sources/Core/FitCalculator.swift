@@ -677,6 +677,12 @@ enum FitCalculator
         estimate.overheadBytes = working + estimate.chipReadingBytes + saved + FitNumbers.HOST_OVERHEAD_BYTES
         estimate.gpuBytes = used + kept
         estimate.ramBytes = used + kept
+        if kept < least, estimate.chipReadsFrom > 0
+        {
+            var without = budget
+            without.chipReadsFrom = 0
+            return fromDisk(info: info, contextLength: contextLength, budget: without, flashAttention: flashAttention)
+        }
         if kept < least
         {
             estimate.verdict = .tooBig
@@ -687,6 +693,7 @@ enum FitCalculator
         estimate.verdict = .partlyOnCPU
         estimate.notes = ["This model is bigger than the memory this Mac can give it. Localise keeps \(ByteText.string(kept)) of its experts in memory and reads the others from the SSD when they are needed. It only reads the model and never writes to it, and reading does not wear an SSD the way writing does.",
                           "Long messages and documents take a while to read. If other apps need the memory, Localise gives some back and replies get slower."]
+        if budget.setAsideBytes > 0, budget.chipReadsFrom > 0, FitNumbers.DISK_TRIED.contains(info.architecture) { estimate.notes.append("It reads long messages about three times faster with pictures switched off.") }
         if !FitNumbers.DISK_TRIED.contains(info.architecture), info.speed(estimate) == nil { estimate.notes.append("Its speed has not been measured with this kind of model yet, so it is a guess until the first replies.") }
         return estimate
     }

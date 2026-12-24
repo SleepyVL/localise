@@ -33,6 +33,8 @@ experts in memory and reads the others from the SSD as they are needed. Here is 
 | Localise | about 13 to 15 |
 | Localise, just after reading a text of 2,700 words | about 11 |
 
+That was measured without the model's picture file.
+
 That was made for Qwen4 first. It now works with many other kinds of mixture-of-experts model too: see
 [Models bigger than the memory](#models-bigger-than-the-memory).
 
@@ -149,8 +151,9 @@ What to expect, from the tests with Qwen4 35B A3B on the MacBook Air unless it s
   checks them together, which can change the wording of a reply, as it does for any model that drafts. Models without a
   drafting block do not do this.
 - **Long messages take a while to read.** With Qwen4 the graphics chip reads about 180 tokens a second, so the reply to a
-  text of 2,700 words began after 22 seconds. Other kinds, and Qwen4 with its picture file, are read by the processor, at
-  about 50 tokens a second on that Mac.
+  text of 2,700 words began after 22 seconds. With its picture file loaded, and with other kinds of model, the
+  processor reads them. That was about 50 tokens a second with Qwen4 on the same Mac. Switch pictures off
+  under Advanced in the model's settings if you do not need them.
 - **It still needs some memory**: for the chat, the parts that every word uses, and at least an eighth of the experts. A Mac
   with 8 GB is too small for Qwen4 35B A3B this way.
 

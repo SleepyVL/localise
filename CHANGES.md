@@ -6,7 +6,7 @@ The app shows these, so keep each point short and start it with what matters in 
 
 - **Works with many more big models.** Reading experts from the SSD, on Apple silicon, was made for Qwen4. It now works with other mixture-of-experts models too. In tests with small made-up models of 79 kinds and five real ones, the odds of every word were the same as the usual way.
 - **Uses less memory on Apple silicon.** The engine could keep up to 8 GB of closed chats in memory, which could slow the whole Mac down. Now it is 2 GB at most, and nothing when a model only just fits.
-- **Reads long messages about three times faster** with Qwen4 35B A3B from the SSD, as the graphics chip now does that part. Replies can be worded a little differently, but were no worse in tests.
+- **Reads long messages about three times faster** with Qwen4 35B A3B from the SSD, as the graphics chip now does that part. This needs pictures switched off for the model. Replies can be worded a little differently, but were no worse in tests.
 - **Writes a little faster** when experts are read from the SSD: about 13 to 15 tokens a second with Qwen4 on a MacBook Air M4 with 16 GB.
 - **Stays quick when the Mac is busy.** Models read from the SSD could slow to almost nothing while other apps were working hard.
 - **Asks first when other apps are using the memory a model needs,** as opening it then could slow the whole Mac down.

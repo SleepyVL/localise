@@ -404,7 +404,8 @@ func runAnyModelTests()
         expectEqual(FitCalculator.plan(info: try MadeUpModel.glmFlash.info(), budget: on).chipReadsFrom, 0, "only kinds it was checked with")
         var pictures = on
         pictures.setAsideBytes = 900 * MB
-        expectEqual(FitCalculator.plan(info: try realModel(as: "qwen4exp"), budget: pictures).chipReadsFrom, 0, "not with a picture reader")
+        let seeing = FitCalculator.plan(info: try realModel(as: "qwen4exp"), budget: pictures)
+        expect(seeing.chipReadsFrom == 0 && seeing.notes.contains { $0.contains("pictures switched off") }, "not with a picture reader")
         for info in [try realModel(as: "qwen4exp")]
         {
             let usual = try plan(info, mac)
@@ -427,11 +428,35 @@ func runAnyModelTests()
             let older = EngineArguments.build(engine: engine, options: options, capabilities: able).joined(separator: " ")
             expect(older.contains("--n-gpu-layers 0") && !older.contains("gpu-from") && !older.contains("--cpu-moe"), older)
 
+            //A message too short for the chip says nothing about it
+            var runs = PastRuns()
+            for opening in 0..<2
+            {
+                var failed = PastRun(made, failure: .graphics, date: Date().addingTimeInterval(Double(opening)))
+                failed.replying = true
+                runs.failed(failed, key: "a")
+                var short = reply(40, 14)
+                short.stats?.promptTokens = 63
+                runs.replied(made, short, expected: 14, key: "a")
+            }
+            expectEqual(runs.runs("a").filter { $0.failure == .graphics }.count, 2)
+            var long = reply(40, 14)
+            long.stats?.promptTokens = 64
+            runs.replied(made, long, expected: 14, key: "a")
+            expect(runs.runs("a").isEmpty, "the chip has read this one")
+
             //Errors of the graphics chip leave the same way without it
             var known = info
             known.tried = [PastRun(made, failure: .graphics)]
             made = FitCalculator.plan(info: known, budget: budget)
             expect(made.verdict != .tooBig && made.chipReadsFrom == 0, made.way)
+
+            //Where its memory is what is missing, the processor reads
+            let lengths = stride(from: 32_768, through: 49_152, by: 1024).map { LoadChoices(contextLength: $0) }
+            let without = try lengths.map { try FitCalculator.plan(info: info, budget: mac.budget(), choices: $0) }
+            let with = lengths.map { FitCalculator.plan(info: info, budget: budget, choices: $0) }
+            for (one, other) in zip(with, without) { expectEqual(one.verdict, other.verdict, "\(one.contextLength)") }
+            expect(with.contains { $0.strategy == .fromDisk && $0.verdict != .tooBig && $0.chipReadsFrom == 0 }, "\(with.map(\.chipReadsFrom))")
         }
     }
 

@@ -652,7 +652,7 @@ extension AppState
                     var later = known
                     (later.past, later.tried) = (self.pastRuns.runs(key), [])
                     let then = self.plan(info: later, id: model.id)
-                    if then.verdict != .tooBig, then.way != planned.way || then.contextLength != planned.contextLength { reason += " Open it again and Localise will run it another way." }
+                    if then.verdict != .tooBig, then.way != planned.way || then.contextLength != planned.contextLength || then.chipReadsFrom != planned.chipReadsFrom { reason += " Open it again and Localise will run it another way." }
                     process.cleanUpAfterExit()
                     self.process = nil
                     self.fail(reason, log: log, model: model, layering: layering)
