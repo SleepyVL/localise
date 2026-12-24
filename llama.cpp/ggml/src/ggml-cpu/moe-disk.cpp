@@ -10,6 +10,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -80,6 +81,7 @@ struct ggml_moe_disk
     size_t least  = 0;
     size_t total  = 0;
 
+    std::vector<std::pair<std::string, int>> files;
     std::vector<std::unique_ptr<disk_layer>> layers;
     std::list<std::pair<disk_layer *, int32_t>> order; //Next to go is last
 
@@ -611,19 +613,38 @@ ggml_moe_disk_t ggml_moe_disk_new(size_t budget)
     return disk;
 }
 
+//A program started from the Dock may only have 256 files open, and a big model has more expert tensors than that
+static int open_once(ggml_moe_disk * disk, const char * path)
+{
+    for (const auto & file : disk->files)
+    {
+        if (file.first == path)
+        {
+            return file.second;
+        }
+    }
+    const int file = open(path, O_RDONLY);
+    if (file < 0)
+    {
+        GGML_LOG_ERROR("moe disk: could not open %s: %s\n", path, strerror(errno));
+        return file;
+    }
+    fcntl(file, F_RDAHEAD, 0);
+    disk->files.emplace_back(path, file);
+    return file;
+}
+
 bool ggml_moe_disk_add(ggml_moe_disk_t disk, int layer, const struct ggml_tensor * tensor, const char * path, size_t offset)
 {
     if (tensor->data == nullptr || tensor->ne[3] != 1 || layer < 0)
     {
         return false;
     }
-    const int file = open(path, O_RDONLY);
+    const int file = open_once(disk, path);
     if (file < 0)
     {
-        GGML_LOG_ERROR("moe disk: could not open %s: %s\n", path, strerror(errno));
         return false;
     }
-    fcntl(file, F_RDAHEAD, 0);
 
     while ((int) disk->layers.size() <= layer)
     {
@@ -638,7 +659,10 @@ bool ggml_moe_disk_add(ggml_moe_disk_t disk, int layer, const struct ggml_tensor
         l->guessed.assign(n_expert, 0);
         l->place.resize(n_expert);
     }
-    GGML_ASSERT(l->held.size() == n_expert && l->tensors.size() < 31);
+    if (l->held.size() != n_expert || l->tensors.size() >= 31)
+    {
+        return false;
+    }
 
     ggml_moe_disk_tensor * t = new ggml_moe_disk_tensor { l, (int) l->tensors.size(), (char *) tensor->data, tensor->nb[2], file, offset };
     l->tensors.emplace_back(t);
@@ -683,9 +707,12 @@ void ggml_moe_disk_free(ggml_moe_disk_t disk)
                 registry.erase(t->data);
                 registry_version.fetch_add(1, std::memory_order_release);
                 n_registered.fetch_sub(1);
-                close(t->file);
             }
         }
+    }
+    for (const auto & file : disk->files)
+    {
+        close(file.second);
     }
     delete disk;
 }
