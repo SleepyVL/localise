@@ -30,8 +30,11 @@ experts in memory and reads the others from the SSD as they are needed. Here is 
 | Qwen4 35B A3B on a MacBook Air M4 with 16 GB of memory | Tokens a second |
 | --- | --- |
 | The usual way | about 5 to 6 |
-| Localise | about 12 to 14 |
-| Localise, just after reading a text of 1,500 words | about 10 |
+| Localise | TODO-SPEED |
+| Localise, just after reading a text of 1,500 words | TODO-SPEED |
+
+That was made for Qwen4 first. It now works with many other kinds of mixture-of-experts model too: see
+[Models bigger than the memory](#models-bigger-than-the-memory).
 
 The other aim is that anyone can use it. Localise suggests models that suit your Mac, tells you how well each one will
 run before you download it, and keeps your chats on your Mac.
@@ -97,11 +100,11 @@ macOS 15 or later. What you can run depends mostly on memory: the app works out 
 | Mac | How far it has been tried |
 | --- | --- |
 | 16-inch MacBook Pro 2019, Radeon Pro 5500M 8 GB, 64 GB of memory | **Tested**, with small models and Qwen4 35B A3B |
-| M5 Pro, 24 GB of memory | **Tested**, with small models |
+| M5 Pro, 24 GB of memory | **Tested**, with small models, gpt-oss 20B, and Gemma 4 26B A4B read from the SSD |
 | MacBook Air M4, 16 GB of memory | **Tested**, with Qwen4 35B A3B read from the SSD |
 | Other Apple silicon Macs | Should work like these two. Not tried. |
 | Other Intel Macs with an AMD card | Should work, more slowly on smaller cards. Not tried. |
-| Intel Macs without a separate graphics card | Not tried, and likely to be slow. |
+| Intel Macs without a separate graphics card | Models run on the processor. Not tried, and likely to be slow. |
 
 The engine that runs the models is built into the app, so there is nothing else to install. It is
 [llama.cpp](https://github.com/ggml-org/llama.cpp), changed to add "Experts shared" and reading experts from the SSD, and
@@ -120,18 +123,34 @@ It does not run MLX or safetensors files, or models that make pictures or speech
 ### Models bigger than the memory
 
 On a Mac with Apple silicon, a mixture-of-experts model that does not fit in memory is run from the SSD by itself, and its
-settings say so before you open it. This has been tried with Qwen4 35B A3B only.
+settings say so before you open it. This is not only for Qwen4. It has been checked in two ways, each time against the usual
+way of running the same file, with the experts on the processor:
 
-- **It is easy on the SSD.** SSDs wear from being written to, and the model's file is only read. In the tests on the
-  MacBook Air, everything the whole Mac wrote during a run came to about 5 to 200 MB, and nothing was swapped to the SSD
+- **Small made-up models of 79 kinds**, among them those of Llama, Qwen, DeepSeek, GLM, Gemma, gpt-oss, Granite and MiniMax.
+  The odds of every next word were the same to the last bit. This shows that the sums are right, and says nothing about speed.
+- **Five real models**: Granite 4 H Tiny, LFM2.5 8B A1B, gpt-oss 20B, Gemma 4 26B A4B and GLM-4.7 Flash. They gave the same
+  odds too.
+
+Real models of the other kinds have not been tried. For a kind whose speed was never measured, the app shows an estimate until
+the model has replied on your Mac.
+
+What to expect, from the tests with Qwen4 35B A3B on the MacBook Air unless it says otherwise:
+
+- **It is easy on the SSD.** SSDs wear from being written to, and the model's file is only read. In those tests
+  everything the whole Mac wrote during a run came to about 5 to 200 MB, and nothing was swapped to the SSD
   unless another program was made to take nearly all the memory.
 - **It gives memory back.** When other apps need the memory it keeps fewer experts, and replies get slower until there is
   room again.
 - **The model is not made simpler.** Given the same text, it rated every next word exactly as the engine run the ordinary
   way on the processor, at all 308 places that were compared. While it writes it also guesses up to two tokens ahead and
-  checks them together, which can change the wording of a reply, as it does for any model that drafts.
+  checks them together, which can change the wording of a reply, as it does for any model that drafts. Models without a
+  drafting block do not do this.
 - **Long messages are slow to read**, at about 60 tokens a second, so a text of 1,500 words takes about 40 seconds.
-- A Mac with 8 GB of memory is too small for a 35B model this way.
+- **It still needs some memory**: for the chat, the parts that every word uses, and at least an eighth of the experts. A Mac
+  with 8 GB is too small for Qwen4 35B A3B this way.
+
+**A model without experts that is bigger than the memory still does not run well.** Every word needs all of it, so the whole
+file would be read again for each word, which takes many seconds. Localise says so and suggests what size would fit.
 
 ## Building
 
@@ -157,11 +176,12 @@ The build makes one app for both Apple silicon and Intel. Without an Apple devel
 enough to run it on your own Macs. If it reaches another Mac by AirDrop or a browser, the first opening goes as in "Get it".
 
 If the keychain has a Developer ID, the build signs with it. `LOCALISE_SIGNER` names another one, and `LOCALISE_SIGNER=-`
-goes back to ad hoc, which `--native` always does unless you name one. The app then has the hardened runtime and needs none
+goes back to ad hoc, which `--native` always does unless you name one. The app then has the hardened runtime, without any
 of its exceptions. `Tools/notarise.sh` sends the app and its disk image to Apple to be checked and makes the file to share.
 
-A copy signed with a Developer ID can also update itself when you press **Update**. It only takes a version that is newer,
-signed by the same developer and checked by Apple, and it keeps the old one until the new one has started.
+Updating with one click is built, but off: only a copy signed with a Developer ID offers it, and the ones on Releases are not.
+They offer **Download** instead. When it is on, it only takes a version that is newer, signed by the same developer and checked
+by Apple, and it keeps the old one until the new one has started. None of this has been tried with a real Developer ID yet.
 
 `--native` compiles for one processor type with optimising off. It is for trying a change, not for sharing, and
 it is never installed.
@@ -372,6 +392,11 @@ panel at a time, so opening the chat settings puts the sidebar away. Widen the w
   the screen off, the 2019 16-inch MacBook Pro was measured holding its processor at about 20% of
   its speed. Nothing is held while the app is idle or waiting for you to allow a tool. Closing the
   lid still turns the screen off.
+- If memory runs out while a model opens, Localise tries a smaller setup, up to four times, and says so when one works. For a
+  day it then starts with less, unless other apps had taken the memory. A choice you made under How it runs is left alone.
+  This has been tested with a stand-in for the engine, not by filling a Mac's memory.
+- If the drive a model is on is pulled out, a model that is read from it as it runs ends the reply with an error. Run any
+  other way, the engine can still stop.
 - If the app itself crashes, macOS writes a report to `~/Library/Logs/DiagnosticReports/`,
   in a file whose name starts with `Localise`. Help > Show Crash Reports opens that folder,
   and the same reports are in the Console app under Crash Reports.
@@ -389,6 +414,7 @@ presets/<name>.json
 pages/           pages opened in the browser from a chat, safe to delete
 Engines/<id>/
 tier/            which experts the tier engine kept on the card, safe to delete
+runs.json        how each model ran on this Mac, safe to delete
 mcp.json
 settings.json
 window.json      where the window was and whether the sidebar was showing
@@ -419,16 +445,23 @@ file itself, what it remembers of the chat, and working memory. It compares that
 - **Apple silicon**: what macOS says the graphics chip may use, up to 75% of the Mac's memory.
 - **A separate graphics card**: the card's memory less what is kept free for the screen, 1 GB unless the engine
   says otherwise. What does not fit there can go in up to 75% of the Mac's own memory.
-- **No graphics engine**: up to 75% of the Mac's memory, on the processor alone.
+- **No graphics card the engine can use**, as on an Intel Mac without a separate card: up to 75% of the Mac's memory, on the processor alone.
+
+On Apple silicon a model without experts that needs a little more than the graphics chip may use runs mostly there, with the
+first layers on the processor, if that leaves 8 GB for everything else. This has not been tried on a Mac big enough for it.
 
 From that it chooses how the model runs and how much of the chat it remembers. That is up to 16,384
 tokens unless you change it in Settings, where any length can be typed, such as 100k. For one model it can be changed
 under Chat settings, or under "Settings for this model" in the menu of the model bar. If a model
 is too big as it is set, Localise asks before it opens it.
 
-"Runs well here" means about 8 tokens a second or more, which is a little above reading speed. It comes from a
-measurement where the engine has one for that kind of model on that kind of Mac, and is an estimate
-otherwise. Point at the words to see which. "Engine and log", opened from Settings, has the engine's own figures.
+"Runs well here" means about 8 tokens a second or more, which is a little above reading speed. It comes from
+your own last chats with the model once there are some. Before that it comes from a measurement where the engine has one for
+that kind of model on that kind of Mac, and is an estimate otherwise. Point at the words to see which. "Engine and log",
+opened from Settings, has the engine's own figures.
+
+The engine can also keep chats that are not open in memory, so that going back to one is quick. On Apple silicon Localise gives
+them what the plan leaves over, 2 GB at most, and nothing when the model is read from the SSD. On Intel Macs they get nothing.
 
 You can write while a model opens. A message sent before it is ready stays in the message box and goes off
 by itself once it is. If the model does not open, the message is still there.
@@ -591,7 +624,8 @@ missing, does not run or does not list an option the layering needs, the layerin
 and a model that had it chosen opens with the automatic layering and says why.
 
 `expertModels.layouts` lists layerings the same way for every mixture-of-experts model whose
-architecture has no `layouts` of its own. An architecture's own list always wins. The engine that
+architecture has no `layouts` of its own, and `expertModels.preferredLayout` set to `cpuOnly` keeps those models on the
+processor. An architecture's own list always wins. The engine that
 runs such a layering says which architectures it can run, in its own `engine.json`:
 
 ```
@@ -629,6 +663,8 @@ does not need. The main additions are:
 | Where | What |
 | --- | --- |
 | `src/llama-moe-tier*` | picks which experts live on the graphics card, and runs the rest on the processor |
+| `ggml/src/ggml-cpu/moe-disk.*` | keeps part of the experts in memory and reads the others from the SSD |
+| `ggml/src/ggml-cpu/sums.*` | faster processor code for Apple chips |
 | `ggml/src/ggml-metal/ggml-metal-tier.*` | copies experts to the card while it works |
 | `ggml/src/ggml-metal/ggml-metal-amd.*`, `kernels/amd.metal` | faster Metal code for AMD cards |
 | `tests` | tests for all of that |
@@ -658,6 +694,8 @@ docs                  pictures for this page
   scanned pages are not read.
 - Pictures need a model that was made to read them, and the picture file that goes with it.
 - One model open at a time.
+- A model without experts has to fit in memory to run well.
+- Old Mixtral files that keep each expert apart do not open.
 - No model conversion.
 - The MCP client supports tools only, not prompts, resources or sign-in flows.
 - The older MCP transport (HTTP with a separate event stream) is not supported.
