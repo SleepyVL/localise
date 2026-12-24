@@ -1,9 +1,10 @@
 #pragma once
 
 //Quicker ways for the sums of a word on Apple chips. Each gives the same bits as the plain way
-//GGML_CPU_PLAIN=split,alone,state,exp,pair turns the named ones off, for tests
+//GGML_CPU_PLAIN=split,alone,state,mix,pair turns the named ones off, for tests
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -15,7 +16,7 @@ enum ggml_sums_way
     GGML_SUMS_SPLIT, //Threads take less and less of a product, so that none waits long for a slow core
     GGML_SUMS_ALONE, //Small steps are done by one thread, without waiting for the others in between
     GGML_SUMS_STATE, //The recurrent state is changed where it is kept
-    GGML_SUMS_EXP,   //Four exponentials at a time
+    GGML_SUMS_MIX,   //The streams of hyper-connections are mixed a row at a time
     GGML_SUMS_PAIR,  //One row of weights with two rows of values
 };
 
@@ -24,6 +25,9 @@ bool ggml_sums_on(enum ggml_sums_way way);
 #else
 static inline bool ggml_sums_on(enum ggml_sums_way way) { (void) way; return false; }
 #endif
+
+//One row of weights times 1 to 3 rows of values, the same bits as ggml_vec_dot_q8_0_q8_0
+void ggml_sums_q8_0(int64_t n, const void * weights, const void * values, size_t values_size, int n_values, float * out, size_t out_step);
 
 #ifdef __cplusplus
 }
