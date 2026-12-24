@@ -411,9 +411,10 @@ func runAnyModelTests()
             expect(usual.strategy == .fromDisk && usual.chipReadsFrom == 0, "not with an engine that does not list it")
             var budget = try mac.budget()
             budget.chipReadsFrom = 64
-            var made = FitCalculator.plan(info: info, budget: budget)
+            var made = FitCalculator.plan(info: info, budget: budget, preferredContext: usual.contextLength)
+            expectEqual(made.contextLength, usual.contextLength)
             expect(made.strategy == .fromDisk && made.chipReadsFrom == 64 && made.chipReadingBytes > 256 * MB, "\(made.chipReadingBytes / MB)")
-            expect(made.ramBytes <= FitCalculator.diskRoom(budget).limit && made.keptBytes <= usual.keptBytes, "\(made.keptBytes / MB)")
+            expect(made.ramBytes <= FitCalculator.diskRoom(budget).limit && made.keptBytes < usual.keptBytes, "\(made.keptBytes / MB) \(usual.keptBytes / MB)")
 
             var options = EngineArguments.Options(modelPath: "/m.gguf", port: 1, contextLength: made.contextLength, gpuLayers: made.gpuLayers)
             EngineArguments.follow(made, options: &options)

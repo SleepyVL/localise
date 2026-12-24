@@ -26,7 +26,7 @@ func runDiskTests()
         expect(plan.keptBytes % MB == 0)
         expect(plan.fitsByDesign && plan.strategy.nothingOnCard)
         expect(plan.notes.first?.contains("never writes to it") == true)
-        expect(!plan.notes.contains { $0.contains("not been tried") })
+        expect(!plan.notes.contains { $0.contains("not been measured") })
         expectEqual(FitCalculator.plan(info: info, budget: mac(16, reads: false)).verdict, .tooBig)
     }
 
@@ -40,7 +40,7 @@ func runDiskTests()
         let byHand = FitCalculator.plan(info: info, budget: mac(16), choices: LoadChoices(gpuLayers: 42))
         expectEqual(byHand.verdict, .tooBig, "layers set by hand are the user's choice")
         let other = FitCalculator.plan(info: try realModel(as: "othermoe"), budget: mac(16))
-        expect(other.strategy == .fromDisk && other.notes.contains { $0.contains("not been tried") })
+        expect(other.strategy == .fromDisk && other.notes.contains { $0.contains("not been measured") })
     }
 
     test("From the SSD: a Mac with too little memory is told so, with both figures")
