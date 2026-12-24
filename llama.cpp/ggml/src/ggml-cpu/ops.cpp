@@ -372,6 +372,24 @@ static void ggml_compute_forward_dup_bytes(
         return;
     }
 
+    //A few long rows turned into many short ones: each value is next to the last one of its long row
+    if (type_size == sizeof(int32_t) && nb01 == type_size && ne00 <= 16 && ggml_are_same_shape(src0, dst) && ggml_is_contiguous(dst) && ggml_sums_on(GGML_SUMS_TURN)) {
+        for (int64_t i03 = 0; i03 < ne03; i03++) {
+            for (int64_t i02 = 0; i02 < ne02; i02++) {
+                const char * from = (const char *) src0->data + i02*nb02 + i03*nb03;
+                char       * to   = (char *) dst->data + i02*nb2 + i03*nb3;
+                for (int64_t i00 = 0; i00 < ne00; i00++) {
+                    const int32_t * x = (const int32_t *) (from + i00*nb00);
+                    int32_t       * y = (int32_t *) to + i00;
+                    for (int64_t i01 = ir0; i01 < ir1; i01++) {
+                        y[i01*ne00] = x[i01];
+                    }
+                }
+            }
+        }
+        return;
+    }
+
     if (ggml_is_contiguous(dst)) {
         size_t id = 0;
         char * dst_ptr = (char *) dst->data;
@@ -11527,20 +11545,11 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
 
 bool ggml_gated_delta_net_by_rows(const ggml_tensor * dst) {
     //One gate a head and one state at the end
-    return dst->src[0]->type == GGML_TYPE_F32 && dst->src[3]->ne[0] == 1 && ggml_get_op_params_i32(dst, 0) == 1 && ggml_sums_on(GGML_SUMS_STATE);
+    return dst->src[0]->type == GGML_TYPE_F32 && dst->src[3]->ne[0] == 1 && dst->src[2]->ne[0] % 16 == 0 &&
+        ggml_get_op_params_i32(dst, 0) == 1 && ggml_sums_on(GGML_SUMS_STATE);
 }
 
-//One token more on a row of the state, in the same order as above
-static inline void gated_delta_net_step(int64_t n, float * row, const float * k, float v, float g, float beta) {
-    for (int64_t i = 0; i < n; ++i) {
-        row[i] *= g;
-    }
-    float sum = 0.0f;
-    ggml_vec_dot_f32(n, &sum, 0, row, 0, k, 0, 1);
-    const float delta = (v - sum) * beta;
-    ggml_vec_mad_f32(n, row, k, delta);
-}
-
+#if GGML_SUMS
 //The same sums a row of the state at a time, through all tokens. No row needs another one, so each stays in the
 //core's nearest cache. state_out can be where the state comes from
 static void ggml_compute_forward_gated_delta_net_rows(
@@ -11594,20 +11603,19 @@ static void ggml_compute_forward_gated_delta_net_rows(
                 memcpy(row, s_in + j*S, S*sizeof(float));
             }
             for (int64_t t = 0; t < n_r; ++t) {
-                gated_delta_net_step(S, row, at(pk, iv1, t), at(pv, iv1, t)[j], gates[t], at(pgb, iv1, n_pend + t)[0]);
+                ggml_sums_state(S, row, at(pk, iv1, t), nullptr, at(pv, iv1, t)[j], gates[t], at(pgb, iv1, n_pend + t)[0]);
             }
             if (keep && (n_r > 0 || s_out != s_in)) {
                 memcpy(s_out + j*S, row, S*sizeof(float));
             }
             for (int64_t t = 0; t < n_tokens; ++t) {
-                gated_delta_net_step(S, row, at(k, iv1, t), at(v, iv1, t)[j], gates[n_pend + t], at(beta, iv1, t)[0]);
-                float sum = 0.0f;
-                ggml_vec_dot_f32(S, &sum, 0, row, 0, at(q, iv1, t), 0, 1);
+                const float sum = ggml_sums_state(S, row, at(k, iv1, t), at(q, iv1, t), at(v, iv1, t)[j], gates[n_pend + t], at(beta, iv1, t)[0]);
                 attn[t*S*H + j] = sum * scale;
             }
         }
     }
 }
+#endif
 
 template <typename T>
 static void ggml_compute_forward_gated_delta_net_t(
@@ -11653,11 +11661,14 @@ static void ggml_compute_forward_gated_delta_net_t(
         const int64_t ir0 = dr * current_chunk;
         const int64_t ir1 = MIN(ir0 + dr, nr);
 
+#if GGML_SUMS
         if (by_rows) {
             ggml_compute_forward_gated_delta_net_rows(dst, state_out, ir0, ir1);
-        } else {
-            ggml_compute_forward_gated_delta_net_one_chunk<T>(params, dst, ir0, ir1);
+            current_chunk = ggml_threadpool_chunk_add(params->threadpool, 1);
+            continue;
         }
+#endif
+        ggml_compute_forward_gated_delta_net_one_chunk<T>(params, dst, ir0, ir1);
         current_chunk = ggml_threadpool_chunk_add(params->threadpool, 1);
     }
 }

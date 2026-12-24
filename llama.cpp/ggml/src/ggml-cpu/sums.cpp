@@ -13,10 +13,10 @@
 
 static uint32_t read_ways()
 {
-    static const char * names[] = { "split", "alone", "state", "mix", "pair" };
+    static const char * names[] = { "split", "alone", "state", "mix", "pair", "turn" };
     const char * plain = getenv("GGML_CPU_PLAIN");
     uint32_t on = 0;
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < 6; i++)
     {
         if (!plain || !strstr(plain, names[i]))
         {
@@ -80,6 +80,46 @@ void ggml_sums_q8_0(int64_t n, const void * weights, const void * values, size_t
     {
         q8_0_rows<1>(n/QK8_0, w, v, values_size, out, out_step);
     }
+}
+
+static inline float sum_of(const float32x4_t * s)
+{
+    return vaddvq_f32(vaddq_f32(vaddq_f32(s[0], s[2]), vaddq_f32(s[1], s[3])));
+}
+
+float ggml_sums_state(int64_t n, float * row, const float * k, const float * q, float v, float gate, float beta)
+{
+    float32x4_t s[4] = { vdupq_n_f32(0.0f), vdupq_n_f32(0.0f), vdupq_n_f32(0.0f), vdupq_n_f32(0.0f) };
+    const float32x4_t g = vdupq_n_f32(gate);
+    for (int64_t i = 0; i < n; i += 16)
+    {
+        for (int j = 0; j < 4; j++)
+        {
+            const float32x4_t r = vmulq_f32(vld1q_f32(row + i + 4*j), g);
+            vst1q_f32(row + i + 4*j, r);
+            s[j] = vfmaq_f32(s[j], r, vld1q_f32(k + i + 4*j));
+        }
+    }
+    const float32x4_t d = vdupq_n_f32((v - sum_of(s))*beta);
+    if (!q)
+    {
+        for (int64_t i = 0; i < n; i += 4)
+        {
+            vst1q_f32(row + i, vfmaq_f32(vld1q_f32(row + i), vld1q_f32(k + i), d));
+        }
+        return 0.0f;
+    }
+    s[0] = s[1] = s[2] = s[3] = vdupq_n_f32(0.0f);
+    for (int64_t i = 0; i < n; i += 16)
+    {
+        for (int j = 0; j < 4; j++)
+        {
+            const float32x4_t r = vfmaq_f32(vld1q_f32(row + i + 4*j), vld1q_f32(k + i + 4*j), d);
+            vst1q_f32(row + i + 4*j, r);
+            s[j] = vfmaq_f32(s[j], r, vld1q_f32(q + i + 4*j));
+        }
+    }
+    return sum_of(s);
 }
 
 #endif

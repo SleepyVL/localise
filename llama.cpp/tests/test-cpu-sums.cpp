@@ -237,12 +237,12 @@ int main(int argc, char ** argv)
     const std::string self = std::string("'") + argv[0] + "' 1 ";
     for (const char * tokens : { "1", "2", "3", "5" })
     {
-        const std::string plain = sum_of("GGML_CPU_PLAIN=split,alone,state,mix,pair " + self + tokens + " 1 2 quiet");
-        for (const char * way : { "split", "alone", "state", "mix", "pair", "none" })
+        const std::string plain = sum_of("GGML_CPU_PLAIN=split,alone,state,mix,pair,turn " + self + tokens + " 1 2 quiet");
+        for (const char * way : { "split", "alone", "state", "mix", "pair", "turn", "none" })
         {
             //One way on its own, then all together. "none" is not a way, so nothing is turned off
             std::string off;
-            for (const char * other : { "split", "alone", "state", "mix", "pair" })
+            for (const char * other : { "split", "alone", "state", "mix", "pair", "turn" })
             {
                 if (strcmp(way, "none") != 0 && strcmp(way, other) != 0) { off += std::string(other) + ","; }
             }

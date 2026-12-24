@@ -1611,14 +1611,17 @@ UseGgmlGemm2:;
         const bool together = src0->type == GGML_TYPE_Q8_0 && dst->type == GGML_TYPE_F32 && nr1 > 1 && nr1 == ne1 && ne00 % 64 == 0 &&
             (src1->type != vec_dot_type || ggml_is_contiguous(src1)) && ggml_sums_on(GGML_SUMS_PAIR);
         while (ggml_take_rows(&params->threadpool->current_chunk, nr0, nb01, nth, &start, &end)) {
-            if (!together) {
-                ggml_compute_forward_mul_mat_one_chunk(params, dst, src0->type, 1, start, end, 0, nr1);
+#if GGML_SUMS
+            if (together) {
+                const char * values = src1->type == vec_dot_type ? src1->data : params->wdata;
+                for (int64_t ir0 = start; ir0 < end; ir0++) {
+                    ggml_sums_q8_0(ne00, (const char *) src0->data + ir0*nb01, values, ggml_row_size(vec_dot_type, ne10), nr1, (float *) dst->data + ir0, nb1/sizeof(float));
+                }
                 continue;
             }
-            const void * values = src1->type == vec_dot_type ? src1->data : params->wdata;
-            for (int64_t ir0 = start; ir0 < end; ir0++) {
-                ggml_sums_q8_0(ne00, (const char *) src0->data + ir0*nb01, values, ggml_row_size(vec_dot_type, ne10), nr1, (float *) dst->data + ir0, nb1/sizeof(float));
-            }
+#endif
+            GGML_UNUSED(together);
+            ggml_compute_forward_mul_mat_one_chunk(params, dst, src0->type, 1, start, end, 0, nr1);
         }
         ggml_compute_forward_mul_mat_scale(params, dst);
         return;
