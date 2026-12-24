@@ -122,6 +122,7 @@ endif()
 option(GGML_STATIC "ggml: static link libraries"                     OFF)
 option(GGML_NATIVE "ggml: optimize the build for the current system" ${GGML_NATIVE_DEFAULT})
 option(GGML_LTO    "ggml: enable link time optimization"             OFF)
+option(GGML_DISK_PROFILE "ggml: time the parts of a graph whose experts are read from the file" OFF)
 option(GGML_CCACHE "ggml: use ccache if available"                   ON)
 
 # debug

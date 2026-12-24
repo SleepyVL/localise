@@ -18,6 +18,9 @@
 #include "moe-disk.h"
 #include "file-guard.h"
 #include "sums.h"
+#ifdef GGML_DISK_PROFILE
+#include "ggml-disk-profile.h"
+#endif
 
 #if defined(_MSC_VER) || defined(__MINGW32__)
 #include <malloc.h> // using malloc.h with MSC/MINGW
@@ -3604,6 +3607,13 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
             continue;
         }
 
+#ifdef GGML_DISK_PROFILE
+        const int64_t t_node = state->ith == 0 ? ggml_time_us() : 0;
+        if (state->ith == 0) {
+            ggml_moe_disk_counted = 0;
+        }
+#endif
+
         //One thread goes through all the small steps in a row while the others wait for it once
         if (sums_alone && ggml_cpu_alone(node)) {
             struct ggml_compute_params one = params;
@@ -3629,6 +3639,11 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
             if (node_n + 1 < cgraph->n_nodes) {
                 ggml_barrier(state->threadpool);
             }
+#ifdef GGML_DISK_PROFILE
+            if (state->ith == 0) {
+                ggml_disk_profile_node(node, false, ggml_time_us() - t_node, 0);
+            }
+#endif
             continue;
         }
 
@@ -3650,6 +3665,11 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
         if (node_n + 1 < cgraph->n_nodes) {
             ggml_barrier(state->threadpool);
         }
+#ifdef GGML_DISK_PROFILE
+        if (state->ith == 0) {
+            ggml_disk_profile_node(node, node->op == GGML_OP_MUL_MAT_ID && ggml_moe_disk_find(node->src[0]->data), ggml_time_us() - t_node, ggml_moe_disk_counted);
+        }
+#endif
     }
 
 #ifdef GGML_USE_OPENMP

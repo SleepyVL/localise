@@ -2431,7 +2431,7 @@ void llm_graph_context::build_expert_guess(ggml_tensor * cur, int il) const {
     }
     const auto & layer = model.layers[il];
     if (!layer.ffn_gate_inp || !layer.ffn_down_exps || layer.ffn_gate_inp->ne[0] != cur->ne[0] ||
-            !layer.ffn_gate_inp->buffer || !ggml_backend_buffer_is_host(layer.ffn_gate_inp->buffer)) {
+            !layer.ffn_gate_inp->buffer || (cparams.n_gpu_from == 0 && !ggml_backend_buffer_is_host(layer.ffn_gate_inp->buffer))) {
         return;
     }
     //The likeliest are right four times out of five, the last few only half the time

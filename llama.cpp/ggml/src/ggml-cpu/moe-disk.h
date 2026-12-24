@@ -13,6 +13,10 @@ extern "C" {
 
 struct ggml_moe_disk_tensor;
 
+#ifdef GGML_DISK_PROFILE
+extern int64_t ggml_moe_disk_counted; //Time of the current node that thread 0 already counted
+#endif
+
 //The tensor these weights belong to, or NULL when they are not read from the file
 struct ggml_moe_disk_tensor * ggml_moe_disk_find(const void * data);
 

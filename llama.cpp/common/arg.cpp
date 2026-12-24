@@ -2793,6 +2793,17 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_MOE_DISK_MIB"));
     add_opt(common_arg(
+        {"--moe-disk-gpu-from"}, "N",
+        "with --moe-disk-mib on an M chip: prompts are read by the graphics chip in batches of N tokens or more, and the processor does the rest in the same memory. "
+        "use with --n-gpu-layers 99 and --cpu-moe (default: 0, disabled)",
+        [](common_params & params, int value) {
+            if (value < 0) {
+                throw std::invalid_argument("invalid value");
+            }
+            params.moe_disk_gpu_from = value;
+        }
+    ).set_env("LLAMA_ARG_MOE_DISK_GPU_FROM"));
+    add_opt(common_arg(
         {"--moe-tier-mib"}, "N",
         "card memory in MiB for the tiered expert block: each expert layer is one op that computes the experts in this tier on the card "
         "and the others on the processor at the same time. use with --cpu-moe and --load-mode none (default: 0, disabled)",

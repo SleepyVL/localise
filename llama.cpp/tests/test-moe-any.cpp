@@ -1,5 +1,5 @@
 //Makes a tiny random model of every kind with experts and checks that reading them from the file gives the same odds as the ordinary path
-//test-moe-any [-v] [-k FOLDER] [NAME...] with names from the table below, "types" or "odd". Everything without names
+//test-moe-any [-v] [-t] [-g] [-k FOLDER] [NAME...] with names from the table below, "types" or "odd". Everything without names
 
 #include "ggml.h"
 #include "ggml-backend.h"
@@ -461,6 +461,9 @@ static bool decode(llama_context * ctx, int first, int n, std::vector<float> & o
     return ok;
 }
 
+enum chip { PROCESSOR, GRAPHICS, PROMPTS }; //Prompts: the graphics chip reads them, the processor does the single tokens
+static chip chip_used = PROCESSOR;
+
 static size_t tier_size = 0; //Of the experts the graphics card shares. Without a card the processor does all of them in the same way
 
 static result run(const std::string & path, size_t kept, bool draft, int n_threads = 2, std::function<void(int)> between = nullptr)
@@ -472,6 +475,12 @@ static result run(const std::string & path, size_t kept, bool draft, int n_threa
     mparams.use_extra_bufts = false; //The experts in the file cannot be repacked, so the others are not either
     mparams.moe_disk_size   = kept;
     mparams.load_mtp        = draft;
+    const llama_model_tensor_buft_override experts[] = { { "\\.ffn_(up|down|gate|gate_up)_(ch|)exps", ggml_backend_cpu_buffer_type() }, { nullptr, nullptr } };
+    if (chip_used != PROCESSOR)
+    {
+        mparams.n_gpu_layers          = 99;
+        mparams.tensor_buft_overrides = experts;
+    }
     llama_model * model = llama_model_load_from_file(path.c_str(), mparams);
     if (model == nullptr)
     {
@@ -483,7 +492,8 @@ static result run(const std::string & path, size_t kept, bool draft, int n_threa
     cparams.n_outputs_max   = 64;
     cparams.n_threads       = cparams.n_threads_batch = n_threads;
     cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
-    cparams.op_offload       = false; //A graphics card would do the long prompts in the ordinary way, and it rounds differently
+    cparams.op_offload       = chip_used != PROCESSOR; //A graphics card would do the long prompts in the ordinary way, and it rounds differently
+    cparams.moe_disk_gpu_from = chip_used == PROMPTS ? 32 : 0;
     cparams.moe_tier_size    = tier_size;
     cparams.moe_tier_threads = n_threads;
     llama_context * ctx = llama_init_from_model(model, cparams);
@@ -638,7 +648,9 @@ static const family & find(const char * arch)
     return *std::find_if(std::begin(FAMILIES), std::end(FAMILIES), [&](const family & f) { return strcmp(f.arch, arch) == 0; });
 }
 
-static void test_types(const std::string & folder)
+static void compare_prompts(const family & f, const recipe & r, const std::string & name, const std::string & folder);
+
+static void test_types(const std::string & folder, bool prompts)
 {
     for (const ggml_type type : { GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_Q4_0, GGML_TYPE_Q4_1, GGML_TYPE_Q5_0, GGML_TYPE_Q5_1, GGML_TYPE_Q8_0,
             GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M, GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS,
@@ -646,6 +658,11 @@ static void test_types(const std::string & folder)
     {
         recipe r;
         r.type = type;
+        if (prompts)
+        {
+            compare_prompts(find("qwen3moe"), r, std::string("qwen3moe ") + ggml_type_name(type), folder);
+            continue;
+        }
         compare(std::string("qwen3moe ") + ggml_type_name(type), find("qwen3moe"), r, folder, false);
     }
 }
@@ -682,6 +699,50 @@ static void compare_tier(const family & f, const std::string & folder)
         return fail(name, line);
     }
     printf("%-28s %s\n", name.c_str(), said.empty() ? line : said.c_str());
+    fflush(stdout);
+}
+
+static double typical(const std::vector<float> & a, const std::vector<float> & b)
+{
+    double sum = a.size() == b.size() ? 0 : INFINITY;
+    for (size_t i = 0; i < a.size() && i < b.size(); i++)
+    {
+        sum += (a[i] - b[i])*(a[i] - b[i]);
+    }
+    return std::sqrt(sum/a.size());
+}
+
+//The graphics chip rounds differently, so this looks for crashes and for differences beyond the ones it has with all weights loaded
+static void compare_prompts(const family & f, const recipe & r, const std::string & name, const std::string & folder)
+{
+    const auto paths = make_model(f, r, folder);
+    if (paths.empty())
+    {
+        return fail(name, "could not be made: " + last_error());
+    }
+    size_t n_layers = 0;
+    const size_t all = expert_bytes(paths, n_layers);
+    const result plain = run(paths[0], 0, f.draft);
+    chip_used = GRAPHICS;
+    const result chip = run(paths[0], 0, f.draft);
+    chip_used = PROMPTS;
+    const result small = run(paths[0], 1, f.draft);
+    const result half  = run(paths[0], all/2, f.draft);
+    const bool used = !logged("prompts are left to the processor");
+    chip_used = PROCESSOR;
+    drop_files(paths);
+    if (!plain.loaded || !small.loaded || !half.loaded)
+    {
+        return fail(name, "does not run: " + last_error());
+    }
+    char line[200];
+    snprintf(line, sizeof(line), "off by %.1e typically, %.1e at most; all on the chip %.1e, %.1e%s", typical(plain.odds, half.odds), worst(plain.odds, half.odds),
+        typical(plain.odds, chip.odds), worst(plain.odds, chip.odds), used ? "" : ", NOT USED");
+    if (!used || !finite(small.odds) || !same(small.odds, half.odds) || !same(small.drafts, half.drafts) || (chip.loaded && typical(plain.odds, half.odds) > 0.01 + 3*typical(plain.odds, chip.odds)))
+    {
+        return fail(name, line);
+    }
+    printf("%-28s %s\n", name.c_str(), line);
     fflush(stdout);
 }
 
@@ -822,10 +883,12 @@ int main(int argc, char ** argv)
     std::vector<std::string> names;
     std::string folder;
     bool tier = false;
+    bool prompts = false;
     for (int i = 1; i < argc; i++)
     {
         if      (strcmp(argv[i], "-v") == 0) { verbose = true; }
         else if (strcmp(argv[i], "-t") == 0) { tier = true; }
+        else if (strcmp(argv[i], "-g") == 0) { prompts = true; }
         else if (strcmp(argv[i], "-k") == 0 && i + 1 < argc) { folder = argv[++i]; }
         else { names.push_back(argv[i]); }
     }
@@ -854,6 +917,11 @@ int main(int argc, char ** argv)
             compare_tier(f, folder);
             continue;
         }
+        if (prompts)
+        {
+            compare_prompts(f, {}, f.arch, folder);
+            continue;
+        }
         compare(f.arch, f, {}, folder, keep);
         recipe r;
         r.n_files = 3;
@@ -863,8 +931,8 @@ int main(int argc, char ** argv)
             compare(std::string(f.arch) + ", apart in 3 files", f, r, folder, keep);
         }
     }
-    if (wanted("types"))   { test_types(folder); }
-    if (wanted("odd"))
+    if (wanted("types"))   { test_types(folder, prompts); }
+    if (wanted("odd") && !prompts)
     {
         recipe r;
         r.n_files = 3;

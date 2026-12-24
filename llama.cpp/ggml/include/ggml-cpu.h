@@ -164,6 +164,9 @@ extern "C" {
     GGML_BACKEND_API bool ggml_moe_disk_add(ggml_moe_disk_t disk, int layer, const struct ggml_tensor * tensor, const char * path, size_t offset);
     //Reads these experts early, as the layer of the tensor with this data may be about to need them. A wrong guess only costs a read
     GGML_BACKEND_API void ggml_moe_disk_guess(const void * data, const int32_t * experts, int64_t n);
+    //For batches that another device works on: copies the experts whose used is not 0 into a whole tensor of them at to.
+    //False when they are not read from the file. Reads the next layer's while the device works, so call it for the layers in turn
+    GGML_BACKEND_API bool ggml_moe_disk_copy(const void * data, const uint8_t * used, void * to);
     GGML_BACKEND_API void ggml_moe_disk_get_stats(ggml_moe_disk_t disk, struct ggml_moe_disk_stats * stats);
 
     GGML_BACKEND_API void ggml_cpu_fp32_to_fp32(const float *,       float *, int64_t);

@@ -197,6 +197,7 @@ add_library(ggml-base
             ggml-backend-meta.cpp
             ggml-opt.cpp
             ggml-threading.cpp
+            ggml-disk-profile.cpp
             ggml-threading.h
             ggml-quants.c
             ggml-quants.h
@@ -209,6 +210,10 @@ set_target_properties(ggml-base PROPERTIES
 
 configure_file(ggml-version.h.in ${CMAKE_CURRENT_BINARY_DIR}/ggml-version.h @ONLY)
 
+#Prints where the time goes when experts are read from the file (see ggml-disk-profile.h)
+if (GGML_DISK_PROFILE)
+    target_compile_definitions(ggml-base PUBLIC GGML_DISK_PROFILE)
+endif()
 target_include_directories(ggml-base PRIVATE . ${CMAKE_CURRENT_BINARY_DIR})
 
 # icx/icpx default to -fp-model=fast, which contracts and reassociates the reference quantizers, so their output

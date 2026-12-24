@@ -369,6 +369,10 @@ extern "C" {
     // Schedulers that share buffers must not compute at the same time: the caller synchronizes one before the other uses the buffers
     GGML_API ggml_backend_sched_t ggml_backend_sched_new_child(ggml_backend_sched_t parent, ggml_backend_t * backends, ggml_backend_buffer_type_t * bufts, int n_backends, size_t graph_size, bool parallel, bool op_offload);
 
+    //While on, graphs are computed by the last backend (the processor) even when their weights and caches belong to another one.
+    //Only for devices whose buffers are memory that the processor can use as it is. Set it before the graph is reserved or allocated
+    GGML_API void ggml_backend_sched_set_all_on_last(ggml_backend_sched_t sched, bool on);
+
     // Returns false if not allocated yet, or if a scheduler that uses the same buffers reallocated them since: build and allocate the graph again
     GGML_API bool                 ggml_backend_sched_can_reuse(ggml_backend_sched_t sched);
 
