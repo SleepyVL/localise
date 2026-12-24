@@ -1043,6 +1043,16 @@ void ggml_moe_disk_wait(ggml_moe_disk_tensor * tensor, int32_t expert, int ith, 
                 std::unique_lock<std::mutex> hold(disk->lock);
                 read_next(disk, hold, false);
             }
+#if defined(__aarch64__)
+            else if (ggml_cpu_rest_rounds() > 0)
+            {
+                static_assert(sizeof(std::atomic<uint8_t>) == 1, "read on its own below");
+                if (__builtin_arm_ldaex((uint8_t *) &state) != PIECE_READY)
+                {
+                    __builtin_arm_wfe();
+                }
+            }
+#endif
             else
             {
                 std::this_thread::yield();

@@ -17,6 +17,9 @@ struct ggml_moe_disk_tensor;
 extern int64_t ggml_moe_disk_counted; //Time of the current node that thread 0 already counted
 #endif
 
+//How many times a waiting thread looks before its core rests, 0 for never
+int ggml_cpu_rest_rounds(void);
+
 //The tensor these weights belong to, or NULL when they are not read from the file
 struct ggml_moe_disk_tensor * ggml_moe_disk_find(const void * data);
 

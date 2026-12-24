@@ -592,6 +592,13 @@ struct ggml_state {
 
 static struct ggml_state g_state = {0};
 
+//0: never rest
+static int cpu_rest_rounds = 0;
+
+int ggml_cpu_rest_rounds(void) {
+    return cpu_rest_rounds;
+}
+
 void ggml_barrier(struct ggml_threadpool * tp) {
     int n_threads = atomic_load_explicit(&tp->n_graph, memory_order_relaxed) & GGML_THREADPOOL_N_THREADS_MASK;
     if (n_threads == 1) {
@@ -616,6 +623,18 @@ void ggml_barrier(struct ggml_threadpool * tp) {
     }
 
     // wait for other threads
+#if defined(__APPLE__) && defined(__aarch64__)
+    //After a moment the core rests until the counter changes, which keeps a Mac without a fan cooler
+    if (ggml_cpu_rest_rounds() > 0) {
+        for (int i = 0; atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed; i++) {
+            if (i < ggml_cpu_rest_rounds()) {
+                ggml_thread_cpu_relax();
+            } else if (__builtin_arm_ldaex((int *) &tp->n_barrier_passed) == n_passed) {
+                __builtin_arm_wfe();
+            }
+        }
+    }
+#endif
     while (atomic_load_explicit(&tp->n_barrier_passed, memory_order_relaxed) == n_passed) {
         ggml_thread_cpu_relax();
     }
@@ -3683,6 +3702,7 @@ static struct ggml_threadpool * ggml_threadpool_new_impl(
 }
 
 struct ggml_threadpool * ggml_threadpool_new(struct ggml_threadpool_params * tpp) {
+    cpu_rest_rounds = getenv("LLAMA_REST_ROUNDS") ? atoi(getenv("LLAMA_REST_ROUNDS")) : 0;
     return ggml_threadpool_new_impl(tpp, NULL, NULL);
 }
 
