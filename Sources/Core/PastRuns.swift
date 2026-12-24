@@ -1,7 +1,7 @@
 import Foundation
 
 //What happened when a model was opened on this Mac: the engine's own memory figures, the speed, and what failed
-//The next plan for the same file starts from this. Kept in runs.json
+//It only decides where the next opening starts. It never says that a model does not run here. Kept in runs.json
 
 struct PastRun: Codable, Equatable
 {
@@ -16,6 +16,8 @@ struct PastRun: Codable, Equatable
     var contextLength: Int
     var asked: UInt64 = 0 //The part of the plan that ran out
     var usedGraphics = false
+    var unified = true
+    var drafting = false
     var step: Int = 512
     var flash = true
     var cacheBytes: UInt64 = 0 //Zero when the engine did not say
@@ -24,14 +26,14 @@ struct PastRun: Codable, Equatable
     var replies = 0
     var failure: Failure?
     var version = AppInfo.version
-    var date = Date()
+    var date = Date() //Of the press of Open, the same for all its tries
 
-    static let REMEMBERED: TimeInterval = 7 * 24 * 3600 //Another program may have had the memory that day
-    static let LESS = [0.95, 0.8] //How much of it the next try may ask for, after one failure and after two. After three this way is given up
+    static let REMEMBERED: TimeInterval = 24 * 3600
+    static let LESS = [0.95, 0.8] //How much of it the next try may ask for, after one failure and after two. After three that way is left
     static let CRAWL = 2.0 //Tokens a second
     static let WORTH_COUNTING = 32 //Shorter replies say little about the speed
 
-    init(_ estimate: LoadEstimate, failure: Failure? = nil)
+    init(_ estimate: LoadEstimate, failure: Failure? = nil, date: Date = Date())
     {
         way = estimate.way
         contextLength = estimate.contextLength
@@ -39,12 +41,52 @@ struct PastRun: Codable, Equatable
         usedGraphics = !estimate.strategy.nothingOnCard
         step = estimate.readingStep ?? Int(FitNumbers.BATCH_SLOTS)
         flash = estimate.flashAttention
+        unified = estimate.unified
+        drafting = estimate.drafting
         self.failure = failure
+        self.date = date
     }
 
     func stands(now: Date = Date()) -> Bool { version == AppInfo.version && now.timeIntervalSince(date) < PastRun.REMEMBERED }
 
     var stopsMemoryAsk: Bool { failure == .memory || failure == .slow }
+
+    //Another program can fill the card or make it time out, and nothing here can tell. So once is not enough
+    var needsTwo: Bool { failure == .graphics || !unified && usedGraphics }
+
+    func sameRun(_ other: PastRun) -> Bool
+    {
+        way == other.way && contextLength == other.contextLength && drafting == other.drafting && step == other.step && flash == other.flash
+    }
+
+    //Having opened, this shows that the failed one was only a bad moment
+    func disproves(_ failed: PastRun) -> Bool
+    {
+        if failed.failure == .graphics { return usedGraphics }
+        if failed.failure == .slow { return false } //Only a better speed does
+        return failed.asked <= asked && (usedGraphics == failed.usedGraphics || unified && usedGraphics)
+    }
+}
+
+//What macOS could give a program without taking it from another
+enum FreeMemory
+{
+    static func bytes() -> UInt64?
+    {
+        var stats = vm_statistics64()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.stride / MemoryLayout<integer_t>.stride)
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
+        let result = withUnsafeMutablePointer(to: &stats)
+        {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics64(host, HOST_VM_INFO64, $0, &count) }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        let pages = UInt64(stats.wire_count) + UInt64(stats.internal_page_count) + UInt64(stats.compressor_page_count)
+        let taken = (pages - min(pages, UInt64(stats.purgeable_count))) * UInt64(getpagesize())
+        let all = ProcessInfo.processInfo.physicalMemory
+        return all > taken ? all - taken : 0
+    }
 }
 
 struct PastRuns: Codable, Equatable
@@ -74,48 +116,65 @@ struct PastRuns: Codable, Equatable
         try? data.write(to: file, options: .atomic)
     }
 
+    //The runs that worked, and the failures that count
     func runs(_ key: String, now: Date = Date()) -> [PastRun]
     {
-        (files[key] ?? []).filter { $0.failure == nil || $0.stands(now: now) }
+        let all = files[key] ?? []
+        let failed = all.filter { $0.failure != nil && $0.stands(now: now) }
+        return all.filter { $0.failure == nil } + failed.filter
+        { run in
+            !run.needsTwo || Set(failed.filter { $0.needsTwo && ($0.failure == .graphics) == (run.failure == .graphics) }.map(\.date)).count > 1
+        }
     }
 
     private mutating func put(_ run: PastRun, _ key: String)
     {
-        files[key] = Array(([run] + (files[key] ?? [])).prefix(PastRuns.KEPT))
+        let all = files[key] ?? []
+        let alike = ([run] + all.filter { ($0.failure == nil) == (run.failure == nil) }).prefix(PastRuns.KEPT)
+        files[key] = alike + all.filter { ($0.failure == nil) != (run.failure == nil) }
     }
 
-    mutating func failed(_ estimate: LoadEstimate, _ failure: PastRun.Failure, key: String) { put(PastRun(estimate, failure: failure), key) }
+    //One press of Open counts once for each way, by the smallest that failed
+    mutating func failed(_ run: PastRun, key: String)
+    {
+        func same(_ other: PastRun) -> Bool { other.failure == run.failure && other.way == run.way && other.date == run.date }
+        if let before = files[key]?.first(where: same), before.asked <= run.asked { return }
+        files[key]?.removeAll(where: same)
+        put(run, key)
+    }
 
     mutating func opened(_ estimate: LoadEstimate, report: EngineLogReport, key: String)
     {
         var run = PastRun(estimate)
         (run.cacheBytes, run.workingBytes) = (report.cacheBytes, report.workingBytes)
-        //Only the same way at the same length is the same run, and its speed still counts
-        if let index = files[key]?.firstIndex(where: { $0.failure == nil && $0.way == run.way })
+        files[key]?.removeAll { $0.failure != nil && run.disproves($0) }
+        if let index = files[key]?.firstIndex(where: { $0.failure == nil && $0.sameRun(run) })
         {
             let before = files[key]!.remove(at: index)
-            if before.contextLength == run.contextLength { (run.speed, run.replies) = (before.speed, before.replies) }
+            (run.speed, run.replies) = (before.speed, before.replies)
         }
         put(run, key)
     }
 
     //Leans on the latest replies, as a Mac can be busy one day and free the next
-    mutating func replied(_ estimate: LoadEstimate, tokens: Int, speed: Double, expected: Double?, unified: Bool, key: String)
+    mutating func replied(_ estimate: LoadEstimate, tokens: Int, speed: Double, expected: Double?, opening: Date = Date(), key: String)
     {
+        let made = PastRun(estimate)
         guard tokens >= PastRun.WORTH_COUNTING, speed.isFinite, speed > 0,
-              let index = files[key]?.firstIndex(where: { $0.failure == nil && $0.way == estimate.way }) else { return }
+              let index = files[key]?.firstIndex(where: { $0.failure == nil && $0.sameRun(made) }) else { return }
         var run = files[key]![index]
         run.speed = run.speed.map { $0 * 0.6 + speed * 0.4 } ?? speed
         run.replies += 1
         files[key]![index] = run
+        if (run.speed ?? 0) >= PastRun.CRAWL { files[key]?.removeAll { $0.failure == .slow && $0.asked <= made.asked } }
         //An overfull card gives no error, the speed only falls to almost nothing
-        if !unified, estimate.strategy == .allOnCard, run.replies >= 2, let average = run.speed, let expected, average < PastRun.CRAWL, average < expected / 8
+        if !estimate.unified, estimate.strategy == .allOnCard, run.replies >= 2, let average = run.speed, let expected, average < PastRun.CRAWL, average < expected / 8
         {
-            failed(estimate, .slow, key: key)
+            failed(PastRun(estimate, failure: .slow, date: opening), key: key)
         }
     }
 
-    //A setting changed by hand is a wish to try again
+    //Open anyway, or a setting changed by hand, is a wish to try again
     mutating func forgetFailures(id: String)
     {
         for key in files.keys where key.hasPrefix(id + " | ") { files[key]?.removeAll { $0.failure != nil } }
@@ -131,7 +190,7 @@ extension PastRun.Failure
         switch self
         {
         case .memory, .slow: return "\(name) ran out of memory, so Localise opened it in a way that needs less. It can remember \(length) tokens of a chat."
-        case .graphics: return "The graphics chip could not run \(name), so it runs on the processor. Replies are slower that way."
+        case .graphics: return "The graphics chip gave an error with \(name), so it runs on the processor this time. Replies are slower that way."
         }
     }
 }
@@ -154,34 +213,49 @@ extension GGUFInfo
 {
     func ruledOut(_ estimate: LoadEstimate) -> Bool
     {
-        if !estimate.strategy.nothingOnCard, past.contains(where: { $0.failure == .graphics }) { return true }
-        let failed = past.filter { $0.stopsMemoryAsk && $0.way == estimate.way }.map { Double($0.asked) }
-        guard let least = failed.min() else { return false }
-        return failed.count > PastRun.LESS.count || Double(estimate.asked) > least * PastRun.LESS[failed.count - 1]
+        let failed = past + tried
+        if !estimate.strategy.nothingOnCard, failed.contains(where: { $0.failure == .graphics }) { return true }
+        guard let least = failed.filter({ $0.stopsMemoryAsk && $0.way == estimate.way }).map({ Double($0.asked) }).min() else { return false }
+        //Only this press of Open gives a way up. What is remembered just asks for less
+        let tries = tried.filter { $0.stopsMemoryAsk && $0.way == estimate.way }.count
+        return tries > PastRun.LESS.count || Double(estimate.asked) > least * PastRun.LESS[max(tries, 1) - 1]
     }
+
+    //The part of the experts kept in memory can be any size, so it shrinks to what is left after a failure
+    var memoryCeiling: UInt64?
+    {
+        let failed = (past + tried).filter { $0.failure == .memory && $0.unified }
+        guard let least = failed.map({ Double($0.asked) }).min() else { return nil }
+        let tries = tried.filter { $0.failure == .memory && $0.way == LoadStrategy.fromDisk.rawValue }.count
+        return UInt64(least * PastRun.LESS[min(max(tries, 1), PastRun.LESS.count) - 1])
+    }
+
+    func hasFailed(_ failure: PastRun.Failure) -> Bool { (past + tried).contains { $0.failure == failure } }
 
     var lessonLearned: String?
     {
-        switch past.first(where: { $0.failure != nil })?.failure
-        {
-        case .memory: return "A bigger plan ran out of memory on this Mac, so this one asks for less. Change any setting of this model to let Localise try again."
-        case .graphics: return "The graphics chip could not run this model, so it runs on the processor."
-        case .slow: return "The graphics card was too full last time and replies slowed to a crawl, so Localise now puts less on it."
-        case nil: return nil
-        }
+        let again = "Change how it is loaded, such as its context length, to let Localise try again."
+        if hasFailed(.graphics) { return "The graphics chip gave errors with this model, so it starts on the processor for now. " + again }
+        if hasFailed(.slow) { return "The graphics card was too full last time and replies slowed to a crawl, so Localise now puts less on it. " + again }
+        return hasFailed(.memory) ? "A bigger plan ran out of memory last time, so this one asks for less. " + again : nil
     }
 
-    func speed(_ estimate: LoadEstimate) -> Double? { past.first { $0.failure == nil && $0.way == estimate.way && $0.replies > 0 }?.speed }
-
-    //How far the engine's real figures were from the sums, for the same settings
-    func correction(step: Int, flash: Bool, cache: (Int) -> UInt64, working: (Int) -> UInt64) -> (cache: Double, working: Double)
+    func speed(_ estimate: LoadEstimate) -> Double?
     {
-        guard let run = past.first(where: { $0.failure == nil && $0.cacheBytes > 0 && $0.step == step && $0.flash == flash }) else { return (1, 1) }
+        let made = PastRun(estimate)
+        return past.first { $0.failure == nil && $0.sameRun(made) && $0.replies > 0 }?.speed
+    }
+
+    //How far the engine's real figures were from the sums, only for the very same settings
+    func correction(context: Int, step: Int, flash: Bool, drafting: Bool, cache: UInt64, working: UInt64) -> (cache: Double, working: Double)
+    {
+        guard let run = past.first(where: { $0.failure == nil && $0.cacheBytes > 0 && $0.contextLength == context && $0.step == step && $0.flash == flash && $0.drafting == drafting })
+        else { return (1, 1) }
         func ratio(_ real: UInt64, _ sum: UInt64) -> Double
         {
             guard real > 0, sum > 0 else { return 1 }
-            return min(max(Double(real) / Double(sum) * 1.05, 0.1), 8) //A little over, for the next length
+            return min(max(Double(real) / Double(sum) * 1.05, 0.1), 8) //A little over
         }
-        return (ratio(run.cacheBytes, cache(run.contextLength)), ratio(run.workingBytes, working(run.contextLength)))
+        return (ratio(run.cacheBytes, cache), ratio(run.workingBytes, working))
     }
 }

@@ -606,16 +606,17 @@ enum EngineArguments
         var avoidsGraphics = false //Not even for reading prompts
         var tooBig = false //Opened anyway
         var promptCacheBytes: UInt64? //Room for chats that are not open, nil for the engine's own choice
+        var savedPoints: Int?
     }
 
     static let READING_STEP = "--ubatch-size"
     static let PROMPT_CACHE = "--cache-ram"
-    static let PROMPT_CACHE_BYTES = 8192 * MemoryBudget.MEGABYTE //The engine's own limit, whatever the Mac has left
+    static let SAVED_POINTS = "--ctx-checkpoints"
     static let READ_EXPERTS = "--moe-disk-mib"
 
     static func follow(_ estimate: LoadEstimate, options: inout Options)
     {
-        options.promptCacheBytes = estimate.spareBytes
+        (options.promptCacheBytes, options.savedPoints) = (estimate.spareBytes, estimate.savedPoints)
         options.avoidsGraphics = estimate.avoidsGraphics
         options.tooBig = estimate.verdict == .tooBig && estimate.strategy.nothingOnCard
         if estimate.strategy == .fromDisk { (options.keptBytes, options.readingStep) = (estimate.keptBytes, estimate.readingStep) }
@@ -630,13 +631,15 @@ enum EngineArguments
     static let DISK_DRAFT = ["--spec-type", "draft-mtp", "--spec-draft-n-vocab", "100000", "--spec-draft-n-max", "2", "--spec-draft-p-min", "0.8"]
 
     //Kinds the engine can draft with. Asked for on another kind, it does not start
-    static let DRAFTERS: Set<String> = ["qwen3next", "qwen35moe", "qwen4exp", "deepseek2", "mistral4", "deepseek32", "glm-dsa", "glm4moe", "glm5-next", "deepseek4", "deepseek41", "step35",
-                                        "hy_v4_flash", "bailingmoe3", "nemotron_h_moe", "hy_v3", "mimo2", "mellum", "cohere2moe", "xing4_0"]
+    static let DRAFTERS: Set<String> = ["qwen3next", "qwen35moe", "qwen4exp", "deepseek2", "mistral4", "deepseek32", "glm-dsa", "glm4moe", "glm5-next", "deepseek4", "step35",
+                                        "bailingmoe3", "nemotron_h_moe", "hy_v3", "mimo2", "mellum", "cohere2moe", "xing4_0"]
+
+    static let DRAFTERS_OF_MORE: Set<String> = ["hy_v3", "mimo2", "step35"] //The others can only use one drafting layer
 
     static func draftFromDisk(_ info: GGUFInfo, options: inout Options)
     {
         guard options.keptBytes > 0, info.hasDraftBlock, DRAFTERS.contains(info.architecture),
-              info.count(ofKey: "\(info.architecture).nextn_predict_layers") >= 1 else { return }
+              info.nextnPredictLayers == 1 || info.nextnPredictLayers > 1 && DRAFTERS_OF_MORE.contains(info.architecture) else { return }
         (options.draftType, options.draftArgs) = ("draft-mtp", DISK_DRAFT)
     }
 
@@ -713,6 +716,10 @@ enum EngineArguments
         if let room = options.promptCacheBytes, capabilities.flags.contains(PROMPT_CACHE), !engineSets(PROMPT_CACHE)
         {
             args += [PROMPT_CACHE, String(room / MemoryBudget.MEGABYTE)]
+        }
+        if let points = options.savedPoints, points < FitNumbers.POINTS_MOST, capabilities.flags.contains(SAVED_POINTS), !engineSets(SAVED_POINTS)
+        {
+            args += [SAVED_POINTS, String(points)]
         }
 
         if let type = options.draftType, !options.draftArgs.isEmpty, capabilities.supportsDraft(type), !engineSets("--spec-type")

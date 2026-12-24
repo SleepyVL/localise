@@ -12,6 +12,17 @@ enum CacheShape
     //countingAll: a layer that only the header's finer keys call light counts like the others
     static func layers(_ info: GGUFInfo, contextLength: Int, step: Int = Int(FitNumbers.BATCH_SLOTS), drafting: Bool = false, countingAll: Bool = false) -> [UInt64]
     {
+        shape(info, contextLength: contextLength, step: step, drafting: drafting, countingAll: countingAll).layers
+    }
+
+    //One saved point of the open chat. The engine makes them for memory that it cannot step back in: short windows and states
+    static func point(_ info: GGUFInfo, contextLength: Int) -> UInt64
+    {
+        shape(info, contextLength: contextLength, step: 0, drafting: false, countingAll: false).short + ExpertEstimate.recurrentBytes(info) / UInt64(ExpertEstimate.RECURRENT_COPIES)
+    }
+
+    private static func shape(_ info: GGUFInfo, contextLength: Int, step: Int, drafting: Bool, countingAll: Bool) -> (layers: [UInt64], short: UInt64)
+    {
         let blocks = max(info.blockCount, 1)
         let context = Double(max(contextLength, 0))
         let usual = Double(FitCalculator.cacheBytesPerLayerToken(info))
@@ -19,7 +30,7 @@ enum CacheShape
         func number(_ key: String) -> Int { min(info.count(ofKey: info.architecture + "." + key), 1 << 30) }
         let heads = list("attention.head_count_kv")
         let most = heads?.max() ?? 0
-        if heads != nil, most == 0 { return Array(repeating: ExpertEstimate.recurrentBytes(info) / UInt64(blocks), count: blocks) }
+        if heads != nil, most == 0 { return (Array(repeating: ExpertEstimate.recurrentBytes(info) / UInt64(blocks), count: blocks), 0) }
 
         let window = number("attention.sliding_window")
         let every = max(number("attention.sliding_window_pattern"), WHOLE_EVERY[info.architecture] ?? 0)
@@ -35,6 +46,7 @@ enum CacheShape
 
         var result: [UInt64] = []
         var light: [Int] = []
+        var shortBytes: UInt64 = 0
         for block in 0..<blocks
         {
             let own = heads.map { block < $0.count ? $0[block] : most }
@@ -45,14 +57,15 @@ enum CacheShape
             let short = windowed.map { block < $0.count && $0[block] != 0 } == true
             if short, shortLength > 0, longLength > 0 { each = each / Double(longLength) * Double(shortLength) }
             result.append(UInt64(min((each + index) * (short ? shortCells : context), LARGEST).rounded(.up)))
+            if short { shortBytes += UInt64(min((each + index) * min(context, Double(window)), LARGEST).rounded(.up)) }
         }
 
         let fine = info.metadata[info.architecture + ".attention.recurrent_layers"] != nil || number("full_attention_interval") > 1
-        if countingAll, fine, light.isEmpty { return result }
+        if countingAll, fine, light.isEmpty { return (result, shortBytes) }
         let state = ExpertEstimate.recurrentBytes(info) / (drafting ? 1 : UInt64(ExpertEstimate.RECURRENT_COPIES))
         let holders = light.isEmpty ? Array(0..<blocks) : light
         for block in holders { result[block] += state / UInt64(holders.count) }
-        return result
+        return (result, shortBytes)
     }
 
     static func bytes(_ info: GGUFInfo, contextLength: Int, step: Int = Int(FitNumbers.BATCH_SLOTS), countingAll: Bool = false) -> UInt64

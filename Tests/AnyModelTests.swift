@@ -20,7 +20,8 @@ private func arguments(_ info: GGUFInfo, _ mac: MadeUpMac) throws -> String
     EngineArguments.follow(made, options: &options)
     if let draft = engine.draft(for: info) { (options.draftType, options.draftArgs) = (draft.type, draft.args ?? []) }
     else { EngineArguments.draftFromDisk(info, options: &options) }
-    return EngineArguments.build(engine: engine, options: options, capabilities: known).filter { !["-lv", "4", "--no-webui", "--jinja", "--no-context-shift"].contains($0) }.joined(separator: " ")
+    return EngineArguments.build(engine: engine, options: options, capabilities: known).joined(separator: " ")
+        .replacingOccurrences(of: " --no-webui --jinja --no-context-shift", with: "").replacingOccurrences(of: " -lv 4", with: "")
 }
 
 private func short(_ plan: LoadEstimate) -> String
@@ -91,7 +92,7 @@ func runAnyModelTests()
             expectEqual(short(try plan(info, air, context: context)), wanted, "Air at \(context ?? 0)")
         }
         expectEqual(try plan(info, air, context: 65536).verdict, .tooBig)
-        expectEqual(try arguments(info, air), "--model /m.gguf --host 127.0.0.1 --port 1 --ctx-size 16384 --n-gpu-layers 0 --moe-disk-mib 6553 --no-repack --ubatch-size 2048"
+        expectEqual(try arguments(info, air), "--model /m.gguf --host 127.0.0.1 --port 1 --ctx-size 16384 --n-gpu-layers 0 --moe-disk-mib 6553 --no-repack --ubatch-size 2048 --cache-ram 0 --ctx-checkpoints 4"
                     + " --spec-type draft-mtp --spec-draft-n-vocab 100000 --spec-draft-n-max 2 --spec-draft-p-min 0.8 --parallel 1")
         expectEqual(try arguments(info, .intel(64, card: 8)), "--model /m.gguf --host 127.0.0.1 --port 1 --ctx-size 16384 --device none --gpu-layers 0 --spec-type draft-mtp --parallel 1 --flash-attn off --cache-ram 0")
         for (context, wanted) in [(nil, "processorPreferred partlyOnCPU 16384 layers 0 step 0 MiB 33555 463 1245 0 35263 0"),
@@ -134,13 +135,9 @@ func runAnyModelTests()
                 let budget = try mac.budget()
                 let share = Double(SizeAdvice.largestFile(info: info, budget: budget).any) / Double(info.weightBytes)
                 expect(share < 1.001, "\(model.name) on \(mac.name): a bigger file than the one that did not fit, \(share)")
-                guard share > 0.1, var layout = info.layout else { continue }
-                func less(_ bytes: UInt64) -> UInt64 { UInt64(Double(bytes) * share * 0.995) }
-                (layout.blockBytes, layout.expertBytes) = (layout.blockBytes.map(less), layout.expertBytes.map(less))
-                (layout.inputBytes, layout.outputBytes) = (less(layout.inputBytes), less(layout.outputBytes))
-                var smaller = info
-                (smaller.layout, smaller.fileBytes) = (layout, layout.totalBytes)
-                expectEqual(try plan(smaller, mac).verdict != .tooBig, true, "\(model.name) on \(mac.name): \(ByteText.string(layout.totalBytes)) was suggested")
+                guard share > 0.1 else { continue }
+                let smaller = SizeAdvice.scaled(info, by: share * 0.995)
+                expectEqual(try plan(smaller, mac).verdict != .tooBig, true, "\(model.name) on \(mac.name): \(ByteText.string(smaller.weightBytes)) was suggested")
             }
         }
     }
@@ -185,30 +182,109 @@ func runAnyModelTests()
         expectEqual([layout.totalExpertBytes, layout.chunkExpertBytes], [110, 10])
     }
 
-    test("Any model: after running out of memory the next plan asks for less, and in the end it gives up")
+    //One press of Open: the tries go on until one works, or none is left
+    func press(_ info: GGUFInfo, _ mac: MadeUpMac, _ runs: inout PastRuns, date: Date = Date(), context: Int? = nil, failure: PastRun.Failure = .memory,
+               works: (LoadEstimate) -> Bool) throws -> [LoadEstimate]
+    {
+        var known = info
+        (known.past, known.tried) = (runs.runs("a", now: date), [])
+        var plans: [LoadEstimate] = []
+        while plans.count < 5
+        {
+            let made = try plan(known, mac, context: context)
+            if made.verdict == .tooBig { break }
+            plans.append(made)
+            if works(made)
+            {
+                for run in known.tried { runs.failed(run, key: "a") }
+                runs.opened(made, report: EngineLogReport(), key: "a")
+                return plans
+            }
+            known.tried.append(PastRun(made, failure: failure, date: date))
+        }
+        for run in known.tried { runs.failed(run, key: "a") }
+        return plans
+    }
+
+    test("Any model: after running out of memory the next try asks for less")
     {
         let info = try MadeUpModel.glmFlash.info()
         let mac = MadeUpMac.apple("Apple M2 Pro", 32)
-        var known = info
-        var asked: [UInt64] = []
-        var ways: [String] = []
-        for _ in 0..<20
-        {
-            let made = try plan(known, mac)
-            if made.verdict == .tooBig { break }
-            (asked, ways) = (asked + [made.asked], ways + ["\(made.way) \(made.contextLength)"])
-            known.past.insert(PastRun(made, failure: .memory), at: 0)
-        }
-        expectEqual(ways.first, "allOnCard 16384")
-        expect(ways.contains { $0.hasPrefix("fromDisk") }, "\(ways)")
-        expect(ways.count < 12, "\(ways)")
-        let after = try plan({ var one = info; one.past = [PastRun(try plan(info, mac), failure: .memory)]; return one }(), mac)
-        expect(after.asked < asked[0] && after.notes.contains { $0.contains("ran out of memory") }, "\(after.notes)")
+        var runs = PastRuns()
+        let plans = try press(info, mac, &runs) { $0.strategy == .fromDisk }
+        expectEqual(plans.first?.way, "allOnCard")
+        expectEqual(plans.first?.contextLength, 16384)
+        expectEqual(plans.last?.strategy, .fromDisk)
+        expect(plans.last!.asked < plans[0].asked && plans.last!.notes.contains { $0.contains("ran out of memory") }, "\(plans.last!.notes)")
+        for (before, after) in zip(plans, plans.dropFirst()) { expect(after.asked < before.asked, "\(after.way) asks \(after.asked / MB) after \(before.asked / MB)") }
         //A length set by hand is kept until it has failed
-        expectEqual(try plan(info, mac, context: 16384).contextLength, 16384)
-        known.past = [PastRun(try plan(info, mac, context: 16384), failure: .memory)]
-        let shorter = try plan(known, mac, context: 16384)
-        expect(shorter.verdict != .tooBig && shorter.asked < asked[0])
+        var set = PastRuns()
+        let shorter = try press(info, mac, &set, context: 16384) { $0.asked < plans[0].asked }
+        expectEqual(shorter.first?.contextLength, 16384)
+        expectEqual(shorter.count, 2)
+    }
+
+    test("Any model: a bad moment only changes where the next opening starts, never whether it opens")
+    {
+        for (model, mac) in [(MadeUpModel.lfm8, MadeUpMac.apple("Apple M4", 16)), (.glmFlash, .apple("Apple M2 Pro", 32)), (.qwen27, .apple("Apple M2 Pro", 32)),
+                             (.gemma26, .apple("Apple M5 Pro", 24)), (.lfm8, .intel(64, card: 8))]
+        {
+            let info = try model.info()
+            let usual = try plan(info, mac)
+            var runs = PastRuns()
+            for _ in 0..<5 { runs.opened(usual, report: EngineLogReport(), key: "a") }
+            let now = Date()
+            for click in 0..<4
+            {
+                let date = now.addingTimeInterval(Double(click) * 60)
+                expectEqual(try press(info, mac, &runs, date: date) { _ in false }.isEmpty, false, "\(model.name): press \(click) tried nothing")
+                var known = info
+                known.past = runs.runs("a", now: date)
+                let next = try plan(known, mac)
+                expect(next.verdict != .tooBig, "\(model.name) on \(mac.name) after press \(click): \(next.notes)")
+                expect(!next.notes.contains { $0.contains("did not work") }, "\(next.notes)")
+            }
+            expect(runs.files["a"]!.contains { $0.failure == nil }, "the run that worked is still known")
+            var later = info
+            later.past = runs.runs("a", now: now.addingTimeInterval(25 * 3600))
+            expectEqual(short(try plan(later, mac)), short(usual), "a day later")
+            //Working again clears it, and so does Open anyway
+            var healed = runs
+            healed.opened(usual, report: EngineLogReport(), key: "a")
+            later.past = healed.runs("a", now: now)
+            expectEqual(short(try plan(later, mac)), short(usual), "after it opened")
+            runs.files["a | b"] = runs.files["a"]
+            runs.forgetFailures(id: "a")
+            expect(!runs.files["a | b"]!.contains { $0.failure != nil })
+        }
+    }
+
+    test("Any model: one press of Open counts once, and a graphics error or a full card only the second time")
+    {
+        let info = try MadeUpModel.glmFlash.info()
+        let made = try plan(info, .apple("Apple M2 Pro", 32))
+        let now = Date()
+        var smaller = made
+        smaller.ramBytes -= GB
+        var runs = PastRuns()
+        for one in [made, smaller, made] { runs.failed(PastRun(one, failure: .memory, date: now), key: "a") }
+        expectEqual(runs.files["a"]?.map(\.asked), [smaller.asked])
+        runs.opened(smaller, report: EngineLogReport(), key: "a")
+        expect(runs.runs("a").allSatisfy { $0.failure == nil }, "a success clears what failed at its size")
+        runs.failed(PastRun(made, failure: .memory, date: now), key: "a")
+        runs.opened(smaller, report: EngineLogReport(), key: "a")
+        expectEqual(runs.runs("a").filter { $0.failure != nil }.count, 1, "but not what failed at a bigger one")
+
+        for (plan, failure) in [(made, PastRun.Failure.graphics), (try plan(try MadeUpModel.lfm8.info(), .intel(64, card: 8)), .memory)]
+        {
+            var card = PastRuns()
+            for _ in 0..<3 { card.failed(PastRun(plan, failure: failure, date: now), key: "a") }
+            expect(card.runs("a").isEmpty, "\(failure) in one opening may be another program's doing")
+            card.failed(PastRun(plan, failure: failure, date: now.addingTimeInterval(-60)), key: "a")
+            expectEqual(card.runs("a").count, 2)
+            expect(card.runs("a", now: now.addingTimeInterval(25 * 3600)).isEmpty)
+        }
+        expect(FreeMemory.bytes().map { $0 > 0 && $0 < ProcessInfo.processInfo.physicalMemory } == true)
     }
 
     test("Any model: a graphics error sends the model to the processor, on any Mac")
@@ -218,7 +294,7 @@ func runAnyModelTests()
             var info = try MadeUpModel.lfm8.info()
             let first = try plan(info, mac)
             expectEqual(first.strategy, .allOnCard)
-            info.past = [PastRun(first, failure: .graphics)]
+            info.tried = [PastRun(first, failure: .graphics)]
             let next = try plan(info, mac)
             expect(next.strategy.nothingOnCard && next.verdict != .tooBig, "\(next.strategy)")
             let words = try arguments(info, mac)
@@ -238,13 +314,14 @@ func runAnyModelTests()
         runs.opened(first, report: report, key: "a")
         info.past = runs.runs("a")
         let next = try plan(info, mac)
-        expectEqual(next.contextLength, 16384, "it said it needs less than was thought")
+        expectEqual(next.contextLength, 8192, "figures of one length say nothing about another")
+        expect(next.gpuBytes < first.gpuBytes, "it said it needs less than was thought")
         expectEqual(next.gpuBytes < (try mac.budget()).gpuBytes, true)
         report.buffers["Vulkan0 compute"] = 5000 * MB
         runs.opened(first, report: report, key: "a")
         info.past = runs.runs("a")
         expectEqual(try plan(info, mac).contextLength < 8192, true, "and more")
-        expectEqual(runs.files["a"]?.count, 1, "the same way is only kept once")
+        expectEqual(runs.files["a"]?.count, 1, "the same way at the same length is only kept once")
 
         //Qwen4 has been measured, so nothing it says there changes the plan
         var qwen = try realModel(as: "qwen4exp")
@@ -262,15 +339,20 @@ func runAnyModelTests()
         let made = try plan(info, mac)
         var runs = PastRuns()
         runs.opened(made, report: EngineLogReport(), key: "a")
-        runs.replied(made, tokens: 10, speed: 1, expected: 100, unified: false, key: "a")
+        runs.replied(made, tokens: 10, speed: 1, expected: 100, key: "a")
         expect(runs.files["a"]?.first?.speed == nil, "too short to say")
-        runs.replied(made, tokens: 200, speed: 40, expected: 100, unified: false, key: "a")
+        runs.replied(made, tokens: 200, speed: 40, expected: 100, key: "a")
         info.past = runs.runs("a")
         let outlook = RunOutlook(made, info: info, budget: try mac.budget(), speed: MemorySpeed(chip: mac.chip))
         expect(outlook.reason.contains("about 40 tokens a second") && outlook.verdict == .well, outlook.reason)
         var full = PastRuns()
-        full.opened(made, report: EngineLogReport(), key: "a")
-        for _ in 0..<2 { full.replied(made, tokens: 200, speed: 0.8, expected: 100, unified: false, key: "a") }
+        for opening in [Date(), Date().addingTimeInterval(-60)]
+        {
+            full.opened(made, report: EngineLogReport(), key: "a")
+            info.past = full.runs("a")
+            expectEqual(short(try plan(info, mac)), short(made), "once can be another program")
+            for _ in 0..<2 { full.replied(made, tokens: 200, speed: 0.8, expected: 100, opening: opening, key: "a") }
+        }
         info.past = full.runs("a")
         let next = try plan(info, mac)
         expect(next.asked < made.asked || next.way != made.way, "\(next.way)")
@@ -285,17 +367,19 @@ func runAnyModelTests()
         var runs = PastRuns()
         let key = PastRuns.key(id: "lab/x/a.gguf", bytes: 5, mac: "Mac16,1", ramBytes: 16 * GB, engine: "metal b1")
         runs.opened(made, report: EngineLogReport(), key: key)
-        runs.failed(made, .memory, key: key)
+        var bigger = made
+        bigger.ramBytes += GB
+        runs.failed(PastRun(bigger, failure: .memory), key: key)
         runs.save(to: file)
         let read = PastRuns.load(from: file)
-        expectEqual(read.runs(key).map(\.failure), [.memory, nil])
-        expectEqual(read.runs(key, now: Date().addingTimeInterval(8 * 24 * 3600)).count, 1)
+        expectEqual(read.runs(key).map(\.failure), [nil, .memory])
+        expectEqual(read.runs(key, now: Date().addingTimeInterval(25 * 3600)).count, 1)
         expectEqual(read.runs(key.replacingOccurrences(of: "16 GB", with: "8 GB")).count, 0, "another Mac starts from nothing")
         var changed = read
         changed.forgetFailures(id: "lab/x/a.gguf")
         expectEqual(changed.runs(key).count, 1)
-        for _ in 0..<20 { changed.failed(made, .memory, key: key) }
-        expectEqual(changed.files[key]?.count, PastRuns.KEPT)
+        for second in 0..<20 { changed.failed(PastRun(bigger, failure: .memory, date: Date().addingTimeInterval(Double(-second))), key: key) }
+        expectEqual(changed.files[key]?.count, PastRuns.KEPT + 1, "and the run that worked is not pushed out")
         try "not json".write(to: file, atomically: true, encoding: .utf8)
         expectEqual(PastRuns.load(from: file), PastRuns())
     }
@@ -316,7 +400,42 @@ func runAnyModelTests()
         expect(words.contains("--n-gpu-layers 0 --device none --no-repack"), words)
         let fits = try arguments(try MadeUpModel.lfm8.info(), .apple("Apple M4", 16))
         expect(!fits.contains("--no-repack") && fits.contains("--cache-ram"), fits)
-        expectEqual(try arguments(try MadeUpModel.lfm8.info(), .apple("Apple M4 Max", 128)).contains("--cache-ram"), false, "there is room for the engine's own limit")
+        expectEqual(try arguments(try MadeUpModel.lfm8.info(), .apple("Apple M4 Max", 128)).contains("--cache-ram 2048"), true)
+    }
+
+    test("Any model: what the engine may keep besides the open chat fits in what the plan leaves")
+    {
+        for model in MadeUpModel.all + [MadeUpModel.lfm8]
+        {
+            let info = try model.info()
+            for mac in MadeUpMac.all
+            {
+                let budget = try mac.budget()
+                let made = try plan(info, mac)
+                let name = "\(model.name) on \(mac.name)"
+                let point = CacheShape.point(info, contextLength: made.contextLength)
+                let words = try arguments(info, mac)
+                expect(words.contains("--cache-ram \(mac.intel ? 0 : made.spareBytes / MB)"), "\(name): \(words)")
+                if made.strategy == .fromDisk || made.verdict == .tooBig { expectEqual(made.spareBytes, 0, name) }
+                expect(made.spareBytes <= 2 * GB)
+                expectEqual(made.savedPoints == nil, point == 0, name)
+                let points = made.savedPoints ?? 0
+                if point > 0
+                {
+                    expect(points >= FitNumbers.POINTS_LEAST && points <= 32, name)
+                    expectEqual(words.contains("--ctx-checkpoints \(points)"), points < 32, "\(name): \(words)")
+                }
+                guard made.verdict != .tooBig else { continue }
+                let more = UInt64(max(points - FitNumbers.POINTS_LEAST, 0)) * point
+                let limit = made.strategy == .fromDisk ? FitCalculator.diskRoom(budget).limit : budget.unified ? budget.gpuBytes : budget.ramLimitBytes
+                expect(made.ramBytes + more + made.spareBytes <= limit, "\(name): \(made.ramBytes / MB) + \(more / MB) + \(made.spareBytes / MB) of \(limit / MB)")
+            }
+        }
+        //By hand: Gemma's 25 short layers of 8 heads, a key and a value of 256, 16 bits, for 1,024 tokens
+        expectEqual(CacheShape.point(try MadeUpModel.gemma26.info(), contextLength: 16384) / MB, 25 * 8 * 512 * 2 * 1024 / MB)
+        expectEqual(CacheShape.point(try MadeUpModel.glmFlash.info(), contextLength: 16384), 0)
+        let qwen = CacheShape.point(try realModel(as: "qwen4exp"), contextLength: 16384) / MB
+        expect(qwen >= 60 && qwen <= 80, "\(qwen)")
     }
 
     //Headers only: PLAN_FILES=<folder of .gguf files>

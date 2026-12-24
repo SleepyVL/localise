@@ -51,15 +51,28 @@ enum SizeAdvice
         let disk = budget.unified && budget.readsExperts && info.isMixtureOfExperts
         let limit = budget.unified ? budget.gpuBytes : budget.ramLimitBytes
         let rest = CacheShape.bytes(info, contextLength: context) + FitCalculator.workingBytes(info, contextLength: context, flashAttention: budget.unified, rule: budget.workingRule)
-            + FitNumbers.HOST_OVERHEAD_BYTES + budget.setAsideBytes
+            + FitCalculator.savedBytes(info, contextLength: context) + FitNumbers.HOST_OVERHEAD_BYTES + budget.setAsideBytes
         let room = Double(limit > rest ? limit - rest : 0)
         guard disk else { return (UInt64(room), UInt64(room)) }
-        //Only the shared part and a small part of the experts have to be in memory
-        let (all, most) = FitCalculator.diskRoom(budget)
-        let experts = Double(FitCalculator.layout(of: info).totalExpertBytes)
-        let part = max(experts / Double(FitNumbers.DISK_LEAST_PART), 1)
-        let free = max(Double(all) - Double(rest) - Double(FitNumbers.DISK_LEAST_BYTES) / 4, 0)
-        let share = min(free / (Double(info.sharedRead) + part), Double(most) / part)
-        return (max(UInt64(room), UInt64(min(share * Double(info.weightBytes), 1e15))), UInt64(room))
+        //Only the shared part and some of the experts have to be in memory, so try sizes until one just runs
+        var (runs, fails) = (0.0, 1.0)
+        for _ in 0..<12
+        {
+            let middle = (runs + fails) / 2
+            if FitCalculator.fromDisk(info: scaled(info, by: middle), contextLength: context, budget: budget, flashAttention: true).verdict == .tooBig { fails = middle } else { runs = middle }
+        }
+        return (max(UInt64(room), UInt64(runs * Double(info.weightBytes))), UInt64(room))
+    }
+
+    //The same model in a smaller file
+    static func scaled(_ info: GGUFInfo, by share: Double) -> GGUFInfo
+    {
+        func less(_ bytes: UInt64) -> UInt64 { UInt64(Double(bytes) * share) }
+        var (layout, smaller) = (FitCalculator.layout(of: info), info)
+        (layout.blockBytes, layout.expertBytes) = (layout.blockBytes.map(less), layout.expertBytes.map(less))
+        (layout.inputBytes, layout.outputBytes) = (less(layout.inputBytes), less(layout.outputBytes))
+        (layout.perLayerTableBytes, layout.chunkExpertBytes) = (less(layout.perLayerTableBytes), less(layout.chunkExpertBytes))
+        (smaller.layout, smaller.fileBytes, smaller.past, smaller.tried) = (layout, layout.totalBytes, [], [])
+        return smaller
     }
 }

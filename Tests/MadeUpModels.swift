@@ -210,7 +210,7 @@ struct MadeUpMac
     //The shipped engine, with the options its --help lists
     func engine() throws -> (engine: Engine, known: EngineCapabilities)
     {
-        let help = "--moe-disk-mib N  keep\n--no-repack  no\n-ub, --ubatch-size N  step\n--threads N  t\n--cpu-moe  c\n--n-cpu-moe N  n\n--device D  d\n--gpu-layers, -ngl N  g\n--load-mode M  m\n-fa, --flash-attn [on|off|auto]  f\n--moe-tier-mib N  t\n--cache-ram N  r\n--spec-type none,draft-mtp  s\n"
+        let help = "--moe-disk-mib N  keep\n--no-repack  no\n-ub, --ubatch-size N  step\n--threads N  t\n--cpu-moe  c\n--n-cpu-moe N  n\n--device D  d\n--gpu-layers, -ngl N  g\n--load-mode M  m\n-fa, --flash-attn [on|off|auto]  f\n--moe-tier-mib N  t\n--cache-ram N  r\n--ctx-checkpoints N  p\n--spec-type none,draft-mtp  s\n"
         return (try Self.engine(intel ? "macos-x86_64-vulkan" : "macos-arm64-metal"), EngineCapabilities.parse(help: help))
     }
 

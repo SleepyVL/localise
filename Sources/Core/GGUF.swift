@@ -150,6 +150,7 @@ struct GGUFInfo: Equatable
 
     var bitsPerWeight: Double? { layout.flatMap { $0.numbers > 0 ? Double($0.totalBytes) * 8 / Double($0.numbers) : nil } }
     var past: [PastRun] = [] //What happened when this file was opened on this Mac before
+    var tried: [PastRun] = [] //What has failed since Open was pressed
 
     //Every block plus the output layer
     var offloadableLayers: Int { blockCount > 0 ? blockCount + 1 : 0 }
