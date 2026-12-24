@@ -1868,6 +1868,16 @@ void llama_model_base::load_prec_policy(llama_model_loader & ml) {
 }
 
 bool llama_model_base::load_tensors(llama_model_loader & ml) {
+    //Experts from the file fill the memory, and macOS has to be able to take back the pages of the other weights as well
+    for (const llama_device & device : devices) {
+        ggml_backend_dev_t dev = device.dev;
+        auto * no_residency = params.moe_disk_size > 0 && n_gpu_layers() > 0 && !device.is_meta ?
+            (void (*)(ggml_backend_dev_t)) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_metal_no_residency") : nullptr;
+        if (no_residency) {
+            no_residency(dev);
+        }
+    }
+
     const auto & split_mode   = params.split_mode;
     const bool use_mlock      = params.load_mode == LLAMA_LOAD_MODE_MLOCK || params.load_mode == LLAMA_LOAD_MODE_MMAP_MLOCK;
     const auto & tensor_split = params.tensor_split;

@@ -173,15 +173,20 @@ static const llm_fused_op_probe llm_fused_op_conv_2d_dw_probe = {
 };
 
 //With experts in the model's file, the graphics chip only pays off when it can work on many tokens at once.
-//Both chips use the same memory for the other weights and the caches
-static uint32_t gpu_from(const llama_model & model) {
+//Both chips then use the same memory for the other weights and the caches
+static uint32_t gpu_from(const llama_model & model, uint32_t least) {
+    if (least == 0) {
+        return 0;
+    }
 #if defined(__APPLE__) && defined(__aarch64__)
-    const char * least = getenv("LLAMA_MOE_DISK_GPU_FROM");
-    const int    n     = least ? atoi(least) : 0;
-    if (n > 0 && model.experts_on_disk() && model.n_gpu_layers() > model.hparams.n_layer_all) {
-        return std::max(n, 32);
+    const bool metal = !model.devices.empty() && std::all_of(model.devices.begin(), model.devices.end(), [](const llama_device & d) {
+        return !d.is_meta && strncmp(ggml_backend_buft_name(ggml_backend_dev_buffer_type(d.dev)), "MTL", 3) == 0;
+    });
+    if (metal && model.experts_on_disk() && model.n_gpu_layers() > model.hparams.n_layer_all && !getenv("GGML_METAL_SHARED_BUFFERS_DISABLE")) {
+        return std::max(least, 32u); //The graphics chip does fewer tokens than that in the ordinary way
     }
 #endif
+    LLAMA_LOG_WARN("%s: prompts are left to the processor: the graphics chip needs --moe-disk-mib, --cpu-moe, all layers and an M chip\n", __func__);
     GGML_UNUSED(model);
     return 0;
 }
@@ -407,7 +412,7 @@ llama_context::llama_context(
         }
     }
 
-    cparams.n_gpu_from     = gpu_from(model);
+    cparams.n_gpu_from     = gpu_from(model, params.moe_disk_gpu_from);
     //Handing whole layers of experts to the graphics chip would read all of them into its memory
     cparams.op_offload     = params.op_offload && (!model.experts_on_disk() || cparams.n_gpu_from > 0);
     cparams.kv_unified     = params.kv_unified;
@@ -4880,6 +4885,7 @@ llama_context_params llama_context_default_params() {
         /*.moe_cache_cpu_share         =*/ 0.0f,
         /*.moe_tier_size               =*/ 0,
         /*.moe_tier_threads            =*/ 4,
+        /*.moe_disk_gpu_from           =*/ 0,
         /*.n_draft_vocab               =*/ 0,
         /*.abort_callback              =*/ nullptr,
         /*.abort_callback_data         =*/ nullptr,

@@ -2150,6 +2150,10 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
     }
 }
 
+void ggml_metal_device_no_residency(ggml_metal_device_t dev) {
+    dev->props.use_residency_sets = false;
+}
+
 const struct ggml_metal_device_props * ggml_metal_device_get_props(ggml_metal_device_t dev) {
     return &dev->props;
 }

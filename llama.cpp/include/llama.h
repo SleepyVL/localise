@@ -413,6 +413,7 @@ extern "C" {
         float  moe_cache_cpu_share; // share of the MoE cache misses computed on the CPU instead of uploaded, 0 = all uploaded [EXPERIMENTAL]
         size_t moe_tier_size;       //Card memory in bytes for the tiered expert block, shared by the model's contexts, 0 = off
         int32_t moe_tier_threads;   //Processor threads for the experts that are not in the tier
+        uint32_t moe_disk_gpu_from; //With experts in the model's file: batches of this many tokens or more are done by the graphics chip, 0 = none
         uint32_t n_draft_vocab;     //MTP contexts only: logits for the first n tokens and the special ones, -inf for the others, 0 = all
 
         // Abort callback

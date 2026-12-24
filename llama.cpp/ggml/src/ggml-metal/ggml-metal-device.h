@@ -354,6 +354,9 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
 
 const struct ggml_metal_device_props * ggml_metal_device_get_props(ggml_metal_device_t dev);
 
+//Buffers made from here on are only held in memory while the chip works on them
+void ggml_metal_device_no_residency(ggml_metal_device_t dev);
+
 struct ggml_metal_fusion_info;
 
 // the device-owned fusion debugging context (NULL unless fusion debugging is enabled)
