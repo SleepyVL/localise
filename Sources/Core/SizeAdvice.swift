@@ -58,8 +58,8 @@ enum SizeAdvice
         let disk = budget.readsExperts && info.isMixtureOfExperts
         func fits(_ smaller: GGUFInfo) -> Bool
         {
-            disk && FitCalculator.fromDisk(info: smaller, contextLength: context, budget: budget, flashAttention: true).verdict != .tooBig
-                || FitNumbers.SHARE_ON_APPLE && FitCalculator.mostlyOnChip(info: smaller, contextLength: context, budget: budget, flashAttention: true, drafting: false).verdict != .tooBig
+            if disk { return FitCalculator.fromDisk(info: smaller, contextLength: context, budget: budget, flashAttention: true).verdict != .tooBig }
+            return FitNumbers.SHARE_ON_APPLE && !info.isMixtureOfExperts && FitCalculator.mostlyOnChip(info: smaller, contextLength: context, budget: budget, flashAttention: true, drafting: false).verdict != .tooBig
         }
         var (runs, fails) = (0.0, 1.0)
         for _ in 0..<12

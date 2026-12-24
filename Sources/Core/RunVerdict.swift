@@ -136,9 +136,9 @@ struct RunOutlook: Equatable
             let held = Double(estimate.keptBytes) / Double(max(FitCalculator.layout(of: info).totalExpertBytes, 1))
             seconds = (shared + experts) / speed.memory + experts * (1 - min(held, 1)) * (FitNumbers.DISK_TRIED.contains(info.architecture) ? MISSED : MISSED_UNTRIED) / SSD
         case .mostlyOnChip:
-            let count = Double(estimate.cpuExpertLayers > 0 ? estimate.cpuExpertLayers : estimate.totalLayers - estimate.gpuLayers)
-            let part = estimate.cpuExpertLayers > 0 ? experts * count / Double(max(estimate.expertLayers, 1)) : shared * count / Double(max(estimate.totalLayers, 1))
-            seconds = (shared + experts + part) / speed.memory + count * HANDOVER / 6 //In one memory nothing has to be copied
+            let count = Double(estimate.totalLayers - estimate.gpuLayers)
+            let part = shared * count / Double(max(estimate.totalLayers, 1))
+            seconds = (shared + part) / speed.memory + count * HANDOVER / 6 //In one memory nothing has to be copied
         //Splitting by layers is only a little faster than the processor alone
         case .splitLayers, .processorOnly, .processorPreferred, .expertsInMemory: seconds = (shared + experts) / speed.memory
         }

@@ -60,6 +60,7 @@ enum DraftingState: Equatable
     case engineLacksIt //This build of the engine does not list the option
     case on
     case off
+    case refused //The engine opened the model and went on without it
 }
 
 struct LoadFailure: Equatable
@@ -173,6 +174,14 @@ extension AppState
         return result
     }
 
+    //Said before opening. What the model in use now takes comes free first
+    func crowdedNote(for model: LocalModel, estimate: LoadEstimate) -> String?
+    {
+        guard loadedModel?.modelID != model.id else { return nil }
+        let own = loadedModel.map { $0.estimate.pool($0.estimate.budget(main: budget)).bytes } ?? 0
+        return estimate.crowdedNote(free: FreeMemory.bytes().map { $0 + own }, budget: estimate.budget(main: budget))
+    }
+
     func forgetFailures(_ id: String)
     {
         pastRuns.forgetFailures(id: id)
@@ -226,6 +235,7 @@ extension AppState
     func drafting(for model: LocalModel) -> DraftingState
     {
         guard let info = model.info else { return .notOffered }
+        if engineReport.draftingRefused, let loaded = loadedModel, loaded.modelID == model.id, loaded.options?.draftType != nil, modelSettings(model.id).drafting != false { return .refused }
         if let other = plan(info: remembering(info, id: model.id), id: model.id).companion
         {
             if other.engine.draft(for: info) == nil { return .notOffered }
@@ -506,6 +516,7 @@ extension AppState
         loadStarted = started
         await old?.waitForExit()
         guard number == loadNumber else { return }
+        if again == nil, after == nil { planNotice = estimate.crowdedNote(free: FreeMemory.bytes(), budget: estimate.budget(main: budget)) }
 
         //A layering's own engine has to be asked first, and its answer can change the plan
         while again == nil, let other = estimate.companion?.engine, otherEngineHelp[other.id] == nil
@@ -624,7 +635,7 @@ extension AppState
             engineReport = report
             if again == nil { remember(after, key: key) }
             if estimate.verdict != .tooBig { pastRuns.opened(estimate, report: report, key: key) }
-            if let after { planNotice = after.kind.notice(name: name(of: model), opened: estimate) }
+            planNotice = after?.kind.notice(name: name(of: model), opened: estimate)
             picturesLastSent = []
             pictureCutShort = false
             loadState = .loaded(loaded)

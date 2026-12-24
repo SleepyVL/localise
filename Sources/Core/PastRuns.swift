@@ -147,6 +147,8 @@ struct PastRuns: Codable, Equatable
     {
         var run = PastRun(estimate)
         (run.cacheBytes, run.workingBytes) = (report.cacheBytes, report.workingBytes)
+        //The plan adds the copied weight itself, and counts the processor's buffer apart
+        if estimate.strategy == .mostlyOnChip { run.workingBytes = report.cardWorkingBytes - min(report.cardWorkingBytes, estimate.copiedBytes) }
         files[key]?.removeAll { $0.failure != nil && $0.failure != .slow && $0.replying != true && run.disproves($0) }
         if let index = files[key]?.firstIndex(where: { $0.failure == nil && $0.sameRun(run) })
         {
@@ -210,6 +212,7 @@ extension EngineLogReport
 {
     var cacheBytes: UInt64 { buffers.filter { $0.key.hasSuffix(" KV") || $0.key.hasSuffix(" RS") }.values.reduce(0, +) }
     var workingBytes: UInt64 { buffers.filter { $0.key.contains(" compute") }.values.reduce(0, +) }
+    var cardWorkingBytes: UInt64 { buffers.filter { $0.key.contains(" compute") && !EngineLogReport.onProcessor($0.key) }.values.reduce(0, +) }
 }
 
 extension GGUFInfo
@@ -259,7 +262,9 @@ extension GGUFInfo
         func ratio(_ real: UInt64, _ sum: UInt64) -> Double
         {
             guard real > 0, sum > 0 else { return 1 }
-            return min(max(Double(real) / Double(sum) * 1.05, 0.1), 8) //A little over
+            //A little over, but a plan that was enough must not grow by having worked
+            let share = Double(real) / Double(sum)
+            return min(max(share <= 1 ? min(share * 1.05, 1) : share * 1.05, 0.1), 8)
         }
         return (ratio(run.cacheBytes, cache), ratio(run.workingBytes, working))
     }

@@ -21,6 +21,10 @@ struct LoadMemory: View
                 }
                 else { FitBadge(runs: state.outlook(for: model), chip: true) }
                 MemoryBreakdown(estimate: estimate, budget: estimate.budget(main: state.budget))
+                if model.info?.loadBlocker == nil, let note = state.crowdedNote(for: model, estimate: estimate)
+                {
+                    Text(note).font(Theme.caption).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true)
+                }
                 ForEach(estimate.notesBesideChoice, id: \.self)
                 { note in
                     Text(note).font(Theme.caption)
@@ -352,7 +356,7 @@ struct DraftingControl: View
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                     .tint(Theme.accent)
-                    .disabled(drafting == .engineLacksIt)
+                    .disabled(drafting == .engineLacksIt || drafting == .refused)
             }
             .help("This model carries a small block that guesses the next few tokens, which the model then checks in one go. Where it was measured with this engine it wrote faster. The wording of a reply can differ a little from one written without it. A change applies the next time the model loads.")
         }
@@ -365,6 +369,7 @@ struct DraftingControl: View
         case .on: return "On, built into this model"
         case .off: return "Off"
         case .engineLacksIt: return "Not in this engine"
+        case .refused: return "Off, it does not work with this file"
         case .notOffered: return ""
         }
     }

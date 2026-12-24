@@ -56,9 +56,9 @@ enum FitNumbers
     static let SPARE_MOST_BYTES: UInt64 = 2 << 30
     static let POINTS_LEAST = 4 //A turn makes up to three. With these a reply can be made again and the last message changed without reading the chat again
     static let POINTS_MOST = 32 //The engine's own number
-    //On Apple silicon a model a little over the graphics chip's limit runs there with a few layers' work left to the processor. A guess until it is measured
+    //On Apple silicon a model a little over the graphics chip's limit runs there with a few layers left to the processor. Not a model with experts: leaving a 24 GB Mac 4.5 GB, one wrote slower than from the SSD and pushed everything else out
     static let SHARE_ON_APPLE = true
-    static let SHARED_LEAVES_BYTES: UInt64 = 4608 * MEGABYTE //For macOS and other apps. The processor's part is the file's own pages, which macOS can drop
+    static let SHARED_LEAVES_BYTES: UInt64 = 8192 * MEGABYTE //For macOS and other apps
     static let WIDE = 4096.0 //Working memory was measured on models up to this width
     static let CONTEXT_WORTH_HAVING = 4096 //Shorter than this, a model that thinks has no room left to answer
     static let SPLIT_EXPERTS_TEXT = "Runs on the processor. An expert model that shares its work with a graphics card like this one tends to stall, so Localise does not split it"
@@ -286,6 +286,7 @@ struct LoadEstimate: Equatable
     var gpuWeightsBytes: UInt64 = 0
     var gpuContextBytes: UInt64 = 0
     var gpuWorkingBytes: UInt64 = 0
+    var copiedBytes: UInt64 = 0 //The part of it that holds a weight of the processor's while the chip uses it
     var ramWeightsBytes: UInt64 = 0
     var unified = false
     var figureSource = ""
@@ -311,6 +312,13 @@ struct LoadEstimate: Equatable
     func pool(_ budget: MemoryBudget) -> (bytes: UInt64, limit: UInt64)
     {
         (ramBytes, strategy == .mostlyOnChip ? budget.sharedLimitBytes : budget.unified ? budget.gpuBytes : budget.ramLimitBytes)
+    }
+
+    //What the graphics chip uses cannot be dropped, so a model that fits can still push everything else out
+    func crowdedNote(free: UInt64?, budget: MemoryBudget) -> String?
+    {
+        guard verdict != .tooBig, let free, free < pool(budget).bytes else { return nil }
+        return "Other apps are using memory that this model needs. Closing some of them first will help."
     }
 
     var headline: String
@@ -347,8 +355,7 @@ struct LoadEstimate: Equatable
         case .processorPreferred: return layoutName.isEmpty && !figureSource.isEmpty ? "processor only, the faster layout for this model here" : "processor only"
         case .tiered: return "\(totalLayers) layers and \(ByteText.string(tierBytes)) of experts on the graphics card"
         case .fromDisk: return "processor only, with \(ByteText.string(keptBytes)) of experts in memory and the others read from the SSD"
-        case .mostlyOnChip: return cpuExpertLayers > 0 ? "all \(totalLayers) layers on the graphics chip, but the experts of \(cpuExpertLayers) on the processor"
-                                                       : "\(gpuLayers) of \(totalLayers) layers on the graphics chip"
+        case .mostlyOnChip: return "\(gpuLayers) of \(totalLayers) layers on the graphics chip"
         }
     }
 }
@@ -559,27 +566,25 @@ enum FitCalculator
         return estimate
     }
 
-    //The model file is only ever read, so macOS never has to write any of it back to the SSD
-    //Everything on the graphics chip but the experts of the first layers, or the first layers of a model without experts
+    //The first layers of a model without experts run on the processor, the rest on the graphics chip
     static func mostlyOnChip(info: GGUFInfo, contextLength: Int, budget: MemoryBudget, flashAttention: Bool, drafting: Bool) -> LoadEstimate
     {
         var apart = budget
         (apart.unified, apart.gpuBytes) = (false, budget.gpuBytes - min(FitNumbers.HOST_OVERHEAD_BYTES, budget.gpuBytes))
         let layout = layout(of: info)
         let all = max(info.offloadableLayers, 1)
-        let experts = layout.totalExpertBytes > 0
         //While reading a prompt the engine copies the processor's weights to the chip, one tensor at a time
         let copied = layout.largestBytes > 0 ? layout.largestBytes : layout.blockBytes.max() ?? 0
         var estimate = self.estimate(info: info, contextLength: contextLength, gpuLayers: all, budget: apart, flashAttention: flashAttention, drafting: drafting)
         for left in 1..<max(all, 2)
         {
-            estimate = self.estimate(info: info, contextLength: contextLength, gpuLayers: experts ? all : all - left, budget: apart,
-                                     cpuExpertLayers: experts ? left : 0, flashAttention: flashAttention, drafting: drafting)
+            estimate = self.estimate(info: info, contextLength: contextLength, gpuLayers: all - left, budget: apart, flashAttention: flashAttention, drafting: drafting)
             if estimate.gpuBytes + copied <= apart.gpuBytes { break }
         }
         estimate.gpuBytes += copied
         estimate.gpuWorkingBytes += copied
         estimate.overheadBytes += copied
+        estimate.copiedBytes = copied
         let fits = estimate.gpuBytes <= apart.gpuBytes
         (estimate.unified, estimate.strategy) = (true, .mostlyOnChip)
         estimate.ramBytes += estimate.gpuBytes
@@ -588,6 +593,7 @@ enum FitCalculator
         return estimate
     }
 
+    //The model file is only ever read, so macOS never has to write any of it back to the SSD
     //All the memory for the load, and the most of it that may hold experts
     static func diskRoom(_ budget: MemoryBudget) -> (limit: UInt64, most: UInt64)
     {
@@ -1018,7 +1024,7 @@ enum FitCalculator
         let canReadExperts = budget.unified && budget.readsExperts && info.isMixtureOfExperts && layout(of: info).totalExpertBytes > 0
         func disk(_ context: Int) -> LoadEstimate { allowed(fromDisk(info: info, contextLength: context, budget: budget, flashAttention: choices.flashAttention)) }
         let worthHaving = contexts.filter { $0 >= min(FitNumbers.CONTEXT_WORTH_HAVING, contexts[0]) }
-        let canShare = FitNumbers.SHARE_ON_APPLE && budget.unified && fixedExperts == nil
+        let canShare = FitNumbers.SHARE_ON_APPLE && budget.unified && !info.isMixtureOfExperts
         if canShare
         {
             //A few layers on the processor cost less than a very short chat

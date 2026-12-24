@@ -43,7 +43,7 @@ private func judge(_ model: MadeUpModel, _ plan: LoadEstimate, _ mac: MadeUpMac,
         let kept = plan.strategy == .fromDisk ? info.sharedRead + plan.keptBytes : info.weightBytes - (budget.unified ? 0 : plan.gpuWeightsBytes)
         let cache = model.cacheBytes(plan.contextLength, step: plan.readingStep ?? 512)
         let needs = kept + (budget.unified || plan.strategy.nothingOnCard ? cache : 0) + working + FitNumbers.HOST_OVERHEAD_BYTES
-        let limit = plan.strategy == .mostlyOnChip ? mac.gigabytes * GB - 4 * GB : mac.gigabytes * GB / 100 * 78
+        let limit = plan.strategy == .mostlyOnChip ? mac.gigabytes * GB - 8 * GB : mac.gigabytes * GB / 100 * 78
         if needs > limit { words.append("WOULD SWAP: needs \(ByteText.string(needs))") }
         if !budget.unified, plan.strategy == .allOnCard, onCard > (mac.cards.last?.memoryBytes ?? 0) - 700 * MB { words.append("OVERFILLS THE CARD") }
     }
@@ -368,24 +368,47 @@ func runAnyModelTests()
         }
     }
 
-    test("Any model: a little over the graphics chip's limit, most of it stays on the chip")
+    test("Any model: without experts and a little over the graphics chip's limit, most of it stays on the chip")
+    {
+        let mac = MadeUpMac.apple("Apple M4 Max", 48)
+        let budget = try mac.budget()
+        let full = try MadeUpModel.llama70.info()
+        //The biggest file that still gets this way, so nothing may be counted twice after it has worked
+        let sizes = (300...1000).reversed().map { Double($0) / 1000 }
+        let info = try unwrap(sizes.lazy.map { SizeAdvice.scaled(full, by: $0) }.first { (try? plan($0, mac))?.strategy == .mostlyOnChip })
+        let made = try plan(info, mac)
+        let rest = made.gpuBytes - made.gpuWeightsBytes - made.gpuContextBytes
+        expect(made.copiedBytes == info.layout!.largestBytes && rest > made.copiedBytes + 256 * MB, "room for the tensor that is copied to the chip")
+        expect(made.gpuBytes <= budget.gpuBytes && made.ramBytes <= budget.sharedLimitBytes && made.ramBytes > budget.gpuBytes, "\(made.gpuBytes / MB) \(made.ramBytes / MB)")
+        let words = try arguments(info, mac)
+        expect(words.contains("--no-repack") && words.contains("--cache-ram 0") && words.contains("--n-gpu-layers \(made.gpuLayers)"), words)
+
+        var report = EngineLogReport()
+        report.buffers = ["MTL0 compute": made.gpuWorkingBytes, "CPU compute": made.gpuWorkingBytes, "MTL0 KV": made.contextBytes]
+        var runs = PastRuns()
+        for opening in 0..<3
+        {
+            runs.opened(made, report: report, key: "a")
+            var known = info
+            known.past = runs.runs("a")
+            expectEqual(short(try plan(known, mac)), short(made), "after opening \(opening)")
+        }
+        expectEqual(try plan(try MadeUpModel.glmFlash.info(), .apple("Apple M5 Pro", 24)).strategy, .fromDisk, "never with experts")
+    }
+
+    test("Any model: says when other apps hold the memory it needs, and when the engine went on without drafting")
     {
         let mac = MadeUpMac.apple("Apple M5 Pro", 24)
+        let made = try plan(try MadeUpModel.lfm24.info(), mac)
         let budget = try mac.budget()
-        for model in [MadeUpModel.glmFlash, .qwen27]
-        {
-            let info = try model.info()
-            let made = try plan(info, mac)
-            expectEqual(made.strategy, .mostlyOnChip, model.name)
-            let rest = made.gpuBytes - made.gpuWeightsBytes - made.gpuContextBytes
-            expect(info.layout!.largestBytes > 50 * MB && rest > info.layout!.largestBytes + 256 * MB, "room for the tensor that is copied to the chip")
-            expect(made.gpuBytes <= budget.gpuBytes && made.ramBytes <= budget.sharedLimitBytes, "\(made.gpuBytes / MB) \(made.ramBytes / MB)")
-            let words = try arguments(info, mac)
-            expect(words.contains("--no-repack") && words.contains("--cache-ram 0") && !words.contains("--moe-disk-mib"), words)
-            expect(words.contains(info.isMixtureOfExperts ? "--n-cpu-moe \(made.cpuExpertLayers)" : "--n-gpu-layers \(made.gpuLayers)"), words)
-            expect(made.cpuExpertLayers < info.blockCount / 2 && made.gpuLayers > info.blockCount / 2, made.placement)
-        }
-        expectEqual(try plan(try MadeUpModel.glmFlash.info(), .apple("Apple M4", 16)).strategy, .fromDisk, "not when it does not fit in memory")
+        expectEqual(made.strategy, .allOnCard)
+        expect(made.crowdedNote(free: made.ramBytes - 1, budget: budget)?.contains("Closing some") == true)
+        expect(made.crowdedNote(free: made.ramBytes, budget: budget) == nil && made.crowdedNote(free: nil, budget: budget) == nil)
+        var report = EngineLogReport()
+        report.read("0.01.234.567 I srv  load_model: loading model '/m.gguf'")
+        expectEqual(report.draftingRefused, false)
+        report.read("0.02.345.678 W drafting: off, the ordinary path is used: no draft layers")
+        expectEqual(report.draftingRefused, true)
     }
 
     test("Any model: speeds seen here are shown, and a card that is too full is noticed")

@@ -84,12 +84,13 @@ struct EngineLogReport: Equatable
     var totalLayers: Int?
     var buffers: [String: UInt64] = [:]
     var flashAttention: Bool?
+    var draftingRefused = false //It goes on without the model's draft layers
     var problems: [String] = []
     var pictureFileBytes: UInt64 = 0
     private var contexts = 0
     private var sharesCompute = false //The latest context works in the first one's buffer
 
-    private static func onProcessor(_ device: String) -> Bool
+    static func onProcessor(_ device: String) -> Bool
     {
         let name = device.uppercased()
         return name.hasPrefix("CPU") || name == "HOST"
@@ -112,6 +113,7 @@ struct EngineLogReport: Equatable
             sharesCompute = false
         }
         else if line.contains("sharing the compute buffers of the parent context") { sharesCompute = true }
+        else if line.contains("drafting: off") || line.contains("no drafting, the model runs") { draftingRefused = true }
 
         if let range = line.range(of: "offloaded "), line.contains("layers to GPU")
         {
