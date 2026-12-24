@@ -461,6 +461,8 @@ static bool decode(llama_context * ctx, int first, int n, std::vector<float> & o
     return ok;
 }
 
+static size_t tier_size = 0; //Of the experts the graphics card shares. Without a card the processor does all of them in the same way
+
 static result run(const std::string & path, size_t kept, bool draft, int n_threads = 2, std::function<void(int)> between = nullptr)
 {
     log_text.clear();
@@ -481,6 +483,8 @@ static result run(const std::string & path, size_t kept, bool draft, int n_threa
     cparams.n_outputs_max   = 64;
     cparams.n_threads       = cparams.n_threads_batch = n_threads;
     cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+    cparams.moe_tier_size    = tier_size;
+    cparams.moe_tier_threads = n_threads;
     llama_context * ctx = llama_init_from_model(model, cparams);
     if (ctx != nullptr)
     {
@@ -645,6 +649,41 @@ static void test_types(const std::string & folder)
     }
 }
 
+//The tier adds the numbers up in another order, so its odds are not equal to the last bit. Small weights round their input to
+//8 bits, and now and then such a last bit tips that over to the next step, which F32 weights do not have
+static void compare_tier(const family & f, const std::string & folder)
+{
+    const std::string name = std::string(f.arch) + ", tier";
+    float off[2] = {};
+    std::string said;
+    for (const ggml_type type : { GGML_TYPE_F32, GGML_TYPE_Q4_0 })
+    {
+        recipe r;
+        r.type = type;
+        const auto paths = make_model(f, r, folder);
+        const result plain = run(paths.at(0), 0, f.draft);
+        tier_size = 64 << 20;
+        const result tier  = run(paths.at(0), 0, f.draft);
+        tier_size = 0;
+        drop_files(paths);
+        if (!plain.loaded || !tier.loaded)
+        {
+            return fail(name, "does not run: " + last_error());
+        }
+        const size_t at = log_text.find("moe tier: off");
+        said = at == std::string::npos ? "" : log_text.substr(at, log_text.find('\n', at) - at);
+        off[type != GGML_TYPE_F32] = std::max(worst(plain.odds, tier.odds), worst(plain.drafts, tier.drafts));
+    }
+    char line[100];
+    snprintf(line, sizeof(line), "off by %.1e, and %.1e with Q4_0", off[0], off[1]);
+    if (off[0] > 1e-4f || off[1] > 0.05f || (!said.empty() && off[0] + off[1] > 0))
+    {
+        return fail(name, line);
+    }
+    printf("%-28s %s\n", name.c_str(), said.empty() ? line : said.c_str());
+    fflush(stdout);
+}
+
 static void check(const std::string & name, bool ok, const std::string & wrong)
 {
     if (ok) { printf("%-28s as it should be\n", name.c_str()); }
@@ -781,9 +820,11 @@ int main(int argc, char ** argv)
 {
     std::vector<std::string> names;
     std::string folder;
+    bool tier = false;
     for (int i = 1; i < argc; i++)
     {
         if      (strcmp(argv[i], "-v") == 0) { verbose = true; }
+        else if (strcmp(argv[i], "-t") == 0) { tier = true; }
         else if (strcmp(argv[i], "-k") == 0 && i + 1 < argc) { folder = argv[++i]; }
         else { names.push_back(argv[i]); }
     }
@@ -805,6 +846,11 @@ int main(int argc, char ** argv)
     {
         if (!wanted(f.arch))
         {
+            continue;
+        }
+        if (tier)
+        {
+            compare_tier(f, folder);
             continue;
         }
         compare(f.arch, f, {}, folder, keep);
