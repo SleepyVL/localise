@@ -238,7 +238,7 @@ struct ModelBar: View
     private func shortfall(_ estimate: LoadEstimate) -> (bytes: UInt64, limit: UInt64)
     {
         let budget = estimate.budget(main: state.budget)
-        if budget.unified { return (estimate.gpuBytes, budget.gpuBytes) }
+        if budget.unified { return estimate.pool(budget) }
         if !budget.processorOnly, estimate.gpuBytes > budget.gpuBytes { return (estimate.gpuBytes, budget.gpuBytes) }
         return (estimate.ramBytes, budget.ramLimitBytes)
     }

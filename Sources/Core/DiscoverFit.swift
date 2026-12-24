@@ -22,6 +22,7 @@ enum DiscoverFit
         var experts = false
         var onProcessor = false
         var fromDisk = false
+        var mostly = false
         if var info, !noGraphics
         {
             if fileBytes > 0 { info.fileBytes = fileBytes }
@@ -30,6 +31,7 @@ enum DiscoverFit
             experts = plan.strategy == .expertsInMemory
             onProcessor = plan.strategy == .processorPreferred
             fromDisk = plan.strategy == .fromDisk
+            mostly = plan.strategy == .mostlyOnChip
         }
 
         let size = ByteText.string(fileBytes)
@@ -40,16 +42,19 @@ enum DiscoverFit
             return FileFit(verdict: verdict, label: verdict.label,
                            detail: "This file is \(size) and this Mac can spare about \(ByteText.string(spare)) of memory for a model.")
         case .partlyOnCPU where noGraphics:
-            //With no graphics engine the whole model runs on the processor
+            //With no card the whole model runs on the processor
             return FileFit(verdict: verdict, label: "Runs on the processor",
-                           detail: "No graphics engine is in use on this Mac, so the whole model runs on the processor. That is slow for a large one.",
+                           detail: "On this Mac the whole model runs on the processor. That is slow for a large one.",
                            onProcessor: true)
         case .partlyOnCPU where onProcessor, .fitsOnGPU where onProcessor:
-            return FileFit(verdict: verdict, label: "Runs on the processor", detail: FitNumbers.PROCESSOR_PREFERRED_TEXT,
+            return FileFit(verdict: verdict, label: "Runs on the processor", detail: info.map { FitCalculator.processorText($0, budget) } ?? FitNumbers.PROCESSOR_PREFERRED_TEXT,
                            onProcessor: true, preferred: true)
         case .partlyOnCPU where fromDisk:
             return FileFit(verdict: verdict, label: "Runs from the SSD",
                            detail: "This file is \(size), more than the \(ByteText.string(budget.gpuBytes)) of memory this Mac can give a model, so parts of it are read from the SSD as it goes. It works, but slower than a model that fits.")
+        case .partlyOnCPU where mostly:
+            return FileFit(verdict: verdict, label: "Mostly on the graphics chip",
+                           detail: "This file is \(size). With a chat it needs more than the \(ByteText.string(budget.gpuBytes)) the graphics chip may use, so the processor does part of the work. It takes most of this Mac's memory.")
         case .partlyOnCPU where experts:
             return FileFit(verdict: verdict, label: verdict.label,
                            detail: "This file is \(size), more than the \(ByteText.string(budget.gpuBytes)) the graphics card can give. Its shared layers go on the graphics card and its expert weights stay in ordinary memory, so it runs, but slower than a model that fits.")
@@ -71,7 +76,7 @@ enum DiscoverFit
         if budget.unified { return "Fit is checked against \(room)." }
         if budget.processorOnly
         {
-            return "No graphics engine is in use, so models run on the processor. Fit is checked against \(room)."
+            return "On this Mac models run on the processor. Fit is checked against \(room)."
         }
         return "Fit is checked against \(ByteText.string(budget.gpuBytes)) on the graphics card and \(room)."
     }

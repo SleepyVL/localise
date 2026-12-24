@@ -144,6 +144,7 @@ enum TestMain
         await runSecondEngineTests()
         runExpertLayeringTests()
         runDiskTests()
+        runAnyModelTests()
         runEngineRecoveryTests()
         await runScreenKeeperTests()
         await runCommandResolverTests()

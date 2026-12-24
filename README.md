@@ -193,6 +193,8 @@ Localise.app/Contents/MacOS/Localise --self-test filetool
 Localise.app/Contents/MacOS/Localise --self-test picture-file <path to Tests/stub_file_server.py>
 Localise.app/Contents/MacOS/Localise --self-test layering     needs a folder made by Tests/stub_engine.py --make
 Localise.app/Contents/MacOS/Localise --self-test layering compute     the same, with an engine that stops calculating
+Localise.app/Contents/MacOS/Localise --self-test layering out-of-memory     with an engine that has no memory for a long chat
+Localise.app/Contents/MacOS/Localise --self-test layering unknown-kind     with an engine that does not know the model
 ```
 
 `chat` opens the first model, holds a streamed chat, has the model call a tool on the stub

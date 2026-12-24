@@ -11,10 +11,12 @@ extension AppState
     //Settings left on automatic are not saved
     func updateModelSettings(_ id: String, _ change: (inout ModelSettings) -> Void)
     {
-        var saved = modelSettings(id)
+        let before = modelSettings(id)
+        var saved = before
         change(&saved)
         if saved == ModelSettings() { settings.perModel.removeValue(forKey: id) }
         else { settings.perModel[id] = saved }
+        if saved.loadChoices != before.loadChoices { forgetFailures(id) }
     }
 
     var userSystemPrompt: String { userSystemPrompt(for: current) }

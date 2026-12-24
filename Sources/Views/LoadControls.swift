@@ -21,6 +21,10 @@ struct LoadMemory: View
                 }
                 else { FitBadge(runs: state.outlook(for: model), chip: true) }
                 MemoryBreakdown(estimate: estimate, budget: estimate.budget(main: state.budget))
+                if model.info?.loadBlocker == nil, let note = state.crowdedNote(for: model, estimate: estimate)
+                {
+                    Text(note).font(Theme.caption).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true)
+                }
                 ForEach(estimate.notesBesideChoice, id: \.self)
                 { note in
                     Text(note).font(Theme.caption)
@@ -168,7 +172,9 @@ struct LayersControl: View
                 .controlSize(.small)
                 .frame(width: LoadSettings.PICKER_WIDTH)
             }
-            .help(auto.strategy == .processorPreferred
+            .help(auto.strategy == .processorPreferred && auto.figureSource.isEmpty
+                  ? "How many of the model's \(estimate.totalLayers) layers run on the graphics card. An expert model that shares its work with a card like this one tends to stall, so Auto puts none there."
+                  : auto.strategy == .processorPreferred
                   ? "How many of the model's \(estimate.totalLayers) layers run on the graphics card. For this kind of model the processor alone was measured as faster than sharing with the card, so Auto puts none there."
                   : "How many of the model's \(estimate.totalLayers) layers run on the graphics card. The rest run on the processor, which is slower.")
             if choice == .custom
@@ -314,7 +320,7 @@ struct ExpertPlacementControl: View
                         .font(Theme.caption).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .help(unused ? "Nothing is on the graphics card for this model, so there is nothing to place. Switch Auto off to put its layers on the card and keep the experts in memory. " + FitNumbers.CARD_OVERRIDE_WARNING
+            .help(unused ? "Nothing is on the graphics card for this model, so there is nothing to place. Switch Auto off to put its layers on the card and keep the experts in memory. " + FitCalculator.cardWarning(info, state.budget)
                          : "This model has \(info.expertCount) experts in each layer and uses \(info.expertUsedCount) for each token. Keeping them in normal memory leaves the graphics card for the layers every token goes through.")
         }
     }
@@ -350,7 +356,7 @@ struct DraftingControl: View
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                     .tint(Theme.accent)
-                    .disabled(drafting == .engineLacksIt)
+                    .disabled(drafting == .engineLacksIt || drafting == .refused)
             }
             .help("This model carries a small block that guesses the next few tokens, which the model then checks in one go. Where it was measured with this engine it wrote faster. The wording of a reply can differ a little from one written without it. A change applies the next time the model loads.")
         }
@@ -363,6 +369,7 @@ struct DraftingControl: View
         case .on: return "On, built into this model"
         case .off: return "Off"
         case .engineLacksIt: return "Not in this engine"
+        case .refused: return "Off, it does not work with this file"
         case .notOffered: return ""
         }
     }
