@@ -1263,6 +1263,7 @@ struct ggml_backend_sched {
     size_t context_buffer_size;
 
     bool op_offload;
+    bool all_on_last;
 
     int debug;
 
@@ -1508,6 +1509,9 @@ static void ggml_backend_sched_print_assignments(ggml_backend_sched_t sched, str
 }
 
 static bool ggml_backend_sched_buffer_supported(ggml_backend_sched_t sched, struct ggml_tensor * t, int backend_id) {
+    if (sched->all_on_last) {
+        return true;
+    }
     ggml_backend_buffer_t buf = t->view_src ? t->view_src->buffer : t->buffer;
     ggml_backend_buffer_type_t buft = NULL;
 
@@ -1556,6 +1560,22 @@ void ggml_backend_sched_split_graph(ggml_backend_sched_t sched, struct ggml_cgra
     }
 
     graph->uid = ggml_graph_next_uid();
+
+    if (sched->all_on_last) {
+        const int last = sched->n_backends - 1;
+        for (int i = 0; i < graph->n_leafs; i++) {
+            tensor_backend_id(graph->leafs[i]) = last;
+        }
+        for (int i = 0; i < graph->n_nodes; i++) {
+            struct ggml_tensor * node = graph->nodes[i];
+            tensor_backend_id(node) = last;
+            for (int j = 0; j < GGML_MAX_SRC; j++) {
+                if (node->src[j] != NULL) {
+                    tensor_backend_id(node->src[j]) = last;
+                }
+            }
+        }
+    }
 
     // pass 1: assign backends to ops with pre-allocated inputs
     for (int i = 0; i < graph->n_leafs; i++) {
@@ -2381,6 +2401,13 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
     GGML_ASSERT(sched);
     struct ggml_backend_sched_split * splits = sched->splits;
 
+    if (sched->all_on_last) {
+        //The graph before this one may still be writing to the caches
+        for (int i = 0; i < sched->n_backends; i++) {
+            ggml_backend_synchronize(sched->backends[i]);
+        }
+    }
+
     int prev_backend_id = -1;
 
     //GGML_SCHED_TIMES=N: logs where the time of graphs with up to 4 splits goes, every N graphs
@@ -2630,6 +2657,7 @@ ggml_backend_sched_t ggml_backend_sched_new(
 
     sched->galloc = ggml_gallocr_new_n(sched->bufts, n_backends);
     sched->op_offload = op_offload;
+    sched->all_on_last = false;
 
     ggml_backend_sched_reset(sched);
 
@@ -2665,6 +2693,11 @@ void ggml_backend_sched_free(ggml_backend_sched_t sched) {
     free(sched->graph.nodes);
     free(sched->graph.leafs);
     free(sched);
+}
+
+void ggml_backend_sched_set_all_on_last(ggml_backend_sched_t sched, bool on) {
+    GGML_ASSERT(sched);
+    sched->all_on_last = on;
 }
 
 void ggml_backend_sched_reset(ggml_backend_sched_t sched) {

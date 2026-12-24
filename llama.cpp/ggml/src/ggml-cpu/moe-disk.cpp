@@ -1014,6 +1014,67 @@ void ggml_moe_disk_guess_next(const void * data, const int32_t * experts, int64_
     guess(data, experts, n, true);
 }
 
+bool ggml_moe_disk_copy(const void * data, const uint8_t * used, void * to)
+{
+    ggml_moe_disk_tensor * tensor = ggml_moe_disk_find(data);
+    if (tensor == nullptr)
+    {
+        return false;
+    }
+    disk_layer    * layer = tensor->layer;
+    ggml_moe_disk * disk  = layer->disk;
+    watch_memory(disk);
+    PROFILE(const int64_t from = ggml_time_us();)
+
+    const int32_t n_expert = (int32_t) layer->held.size();
+    std::atomic<int32_t> next{0};
+    const auto copy = [&]
+    {
+        static thread_local std::unique_ptr<char, decltype(&free)> page_aligned(nullptr, free);
+        static thread_local size_t n_aligned = 0;
+        const size_t page = page_size();
+        const size_t most = (tensor->size + 2*page - 1) & ~(page - 1);
+        for (int32_t i = next++; i < n_expert; i = next++)
+        {
+            if (!used[i])
+            {
+                continue;
+            }
+            char * place = (char *) to + tensor->size*i;
+            if (layer->held[i] && state_of(tensor, i).load(std::memory_order_acquire) == PIECE_READY)
+            {
+                memcpy(place, ggml_moe_disk_data(tensor, i), tensor->size);
+                continue;
+            }
+            if (n_aligned < most)
+            {
+                void * room = nullptr;
+                GGML_ASSERT(posix_memalign(&room, page, most) == 0);
+                page_aligned.reset((char *) room);
+                n_aligned = most;
+            }
+            if (!read_piece(disk, tensor, i, page_aligned.get()))
+            {
+                GGML_ABORT("moe disk: could not read the model's file: %s", strerror(errno));
+            }
+            memcpy(place, page_aligned.get() + ((tensor->offset + tensor->size*i) & (page - 1)), tensor->size);
+        }
+    };
+    //One of them copies what is held while the others wait for the SSD
+    std::vector<std::thread> others;
+    for (int i = 0; i < 3; i++)
+    {
+        others.emplace_back(copy);
+    }
+    copy();
+    for (std::thread & t : others)
+    {
+        t.join();
+    }
+    PROFILE(ggml_disk_profile_add(GGML_DISK_PROFILE_READING, ggml_time_us() - from);)
+    return true;
+}
+
 int32_t ggml_moe_disk_turn(const ggml_moe_disk_tensor * tensor, int32_t i)
 {
     const disk_layer * layer = tensor->layer;
@@ -1214,6 +1275,7 @@ const char * ggml_moe_disk_data(const ggml_moe_disk_tensor *, int32_t) { return 
 void ggml_moe_disk_wait(ggml_moe_disk_tensor *, int32_t, int, int) {}
 void ggml_moe_disk_guess(const void *, const int32_t *, int64_t) {}
 void ggml_moe_disk_guess_next(const void *, const int32_t *, int64_t) {}
+bool ggml_moe_disk_copy(const void *, const uint8_t *, void *) { return false; }
 ggml_moe_disk_t ggml_moe_disk_new(size_t) { return nullptr; }
 bool ggml_moe_disk_add(ggml_moe_disk_t, int, const struct ggml_tensor *, const char *, size_t) { return false; }
 void ggml_moe_disk_get_stats(ggml_moe_disk_t, struct ggml_moe_disk_stats *) {}

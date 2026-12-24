@@ -55,6 +55,7 @@ struct llama_cparams {
     bool auto_kpr;
     bool no_perf;
     bool op_offload;
+    uint32_t n_gpu_from; //Smaller batches are left to the processor although the weights are on the graphics chip, 0 for none
     bool kv_unified;
     bool kv_quantized;       // quantized K or V cache: the cache may rotate Q/K/V and the attention output
     bool pipeline_parallel;

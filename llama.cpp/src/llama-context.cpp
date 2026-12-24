@@ -4,6 +4,7 @@
 #include "ggml-disk-profile.h"
 #endif
 
+#include "ggml-cpu.h"
 #include "ggml.h"
 #include "llama-arch.h"
 #include "llama-graph.h"
@@ -170,6 +171,20 @@ static const llm_fused_op_probe llm_fused_op_conv_2d_dw_probe = {
     /*.name             =*/ "direct depthwise conv",
     /*.n_tokens_per_seq =*/ 1,
 };
+
+//With experts in the model's file, the graphics chip only pays off when it can work on many tokens at once.
+//Both chips use the same memory for the other weights and the caches
+static uint32_t gpu_from(const llama_model & model) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    const char * least = getenv("LLAMA_MOE_DISK_GPU_FROM");
+    const int    n     = least ? atoi(least) : 0;
+    if (n > 0 && model.experts_on_disk() && model.n_gpu_layers() > model.hparams.n_layer_all) {
+        return std::max(n, 32);
+    }
+#endif
+    GGML_UNUSED(model);
+    return 0;
+}
 
 llama_context::llama_context(
         const llama_model & model,
@@ -392,8 +407,9 @@ llama_context::llama_context(
         }
     }
 
+    cparams.n_gpu_from     = gpu_from(model);
     //Handing whole layers of experts to the graphics chip would read all of them into its memory
-    cparams.op_offload     = params.op_offload && !model.experts_on_disk();
+    cparams.op_offload     = params.op_offload && (!model.experts_on_disk() || cparams.n_gpu_from > 0);
     cparams.kv_unified     = params.kv_unified;
     cparams.kv_quantized   = ggml_is_quantized(params.type_k) || ggml_is_quantized(params.type_v);
 
@@ -2169,6 +2185,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
             return nullptr;
         }
 
+        ggml_backend_sched_set_all_on_last(sched.get(), ubatch.n_tokens < cparams.n_gpu_from);
         if (!ggml_backend_sched_alloc_graph(sched.get(), gf)) {
             LLAMA_LOG_ERROR("%s: failed to allocate graph\n", __func__);
             // a failed allocation can free the compute buffer, and a new one at the same address does not hold the MoE cache banks
@@ -3439,6 +3456,9 @@ ggml_cgraph * llama_context::graph_reserve(
         }
     }
 
+    //The probes for what a device can do need the graph as the device would get it
+    ggml_backend_sched_set_all_on_last(sched.get(), !split_only && n_tokens < cparams.n_gpu_from);
+
     // initialize scheduler with the specified graph
     if (split_only) {
         if (sizes) {
@@ -3594,6 +3614,15 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
         }
 
         st.ids = ids;
+    }
+
+    if (lctx->cparams.n_gpu_from > 0) {
+        //The memory is shared, so once the graphics chip is done with it the experts can go straight there
+        ggml_backend_synchronize(backend);
+        const std::vector<uint8_t> used(st.used.begin(), st.used.end());
+        if (ggml_moe_disk_copy(src->data, used.data(), dst->data)) {
+            return true;
+        }
     }
 
     // group consecutive experts and copy them together

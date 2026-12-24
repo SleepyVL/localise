@@ -163,6 +163,8 @@ extern "C" {
     GGML_BACKEND_API void ggml_moe_disk_guess(const void * data, const int32_t * experts, int64_t n);
     //The same for a layer further on: nothing is read before the next product has said what it needs
     GGML_BACKEND_API void ggml_moe_disk_guess_next(const void * data, const int32_t * experts, int64_t n);
+    //Copies the experts whose used is not 0 to where a whole tensor of them goes, straight from the file unless they are held. False when they are not read from the file
+    GGML_BACKEND_API bool ggml_moe_disk_copy(const void * data, const uint8_t * used, void * to);
     GGML_BACKEND_API void ggml_moe_disk_get_stats(ggml_moe_disk_t disk, struct ggml_moe_disk_stats * stats);
 
     GGML_BACKEND_API void ggml_cpu_fp32_to_fp32(const float *,       float *, int64_t);
