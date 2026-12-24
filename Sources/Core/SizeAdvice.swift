@@ -31,6 +31,7 @@ enum SizeAdvice
             parts.append("Opened anyway, it would read the whole file from the SSD for every word: \(seconds < 10 ? "\(max(Int(seconds.rounded()), 1))" : "\(Int((seconds / 5).rounded()) * 5)") seconds a word or more.")
         }
         else if readsAll, shown.strategy != .fromDisk { parts.append("Opened anyway, it would wait for the SSD at every word, and a reply could take many minutes.") }
+        else if !readsAll, budget.unified, shown.strategy != .fromDisk { parts.append("Opened anyway, it would leave too little memory for macOS and your other apps, so the whole Mac could slow down.") }
         let (room, plain) = largestFile(info: info, budget: budget)
         let share = Double(room) / Double(max(info.weightBytes, 1))
         let small = ByteText.string(room)

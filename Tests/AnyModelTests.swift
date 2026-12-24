@@ -120,7 +120,7 @@ func runAnyModelTests()
                 //On a separate card the sums are high on purpose, until the engine has said what it really took
                 expect(words == "ok" || (!budget.unified && words.hasPrefix("SHORT")), "\(model.name) on \(mac.name): \(words)")
                 expect(!made.notes.contains { $0.contains("Measured") }, "\(made.notes)")
-                if made.verdict == .tooBig { expect(made.advice.contains("maller"), "\(model.name) on \(mac.name): \(made.advice)") }
+                if made.verdict == .tooBig { expect(made.advice.contains("maller") && (made.advice.contains("Opened anyway") || made.keptBytes > 0), "\(model.name) on \(mac.name): \(made.advice)") }
             }
         }
     }
