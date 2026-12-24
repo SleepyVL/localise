@@ -3390,6 +3390,65 @@ struct ggml_cplan ggml_graph_plan(
 // Returns the number of nodes skipped by fusion (>=1), or 0 if no fusion was applied.
 static bool ggml_cpu_disable_fusion = false;  // initialized once in ggml_cpu_init(), read-only afterwards
 
+static bool ggml_apart(const void * a, size_t size_a, const void * b, size_t size_b) {
+    return (const char *) a + size_a <= (const char *) b || (const char *) b + size_b <= (const char *) a;
+}
+
+//A new recurrent state that is only copied back to where it is kept can be left there straight away. Gives the nodes to skip
+static int ggml_cpu_state_in_place(const struct ggml_cgraph * cgraph, int node_n, const struct ggml_compute_params * params) {
+    struct ggml_tensor * node = cgraph->nodes[node_n];
+    if ((node->flags & GGML_TENSOR_FLAG_OUTPUT) || !ggml_gated_delta_net_by_rows(node)) {
+        return 0;
+    }
+    const size_t out_size   = ggml_nelements(node->src[2])*sizeof(float);
+    const size_t state_size = ggml_nelements(node->src[5])*sizeof(float);
+
+    int copy_n = node_n + 1;
+    while (copy_n < cgraph->n_nodes && ggml_op_is_empty(cgraph->nodes[copy_n]->op)) {
+        copy_n++;
+    }
+    if (copy_n == cgraph->n_nodes) {
+        return 0;
+    }
+    struct ggml_tensor * copy = cgraph->nodes[copy_n];
+    const struct ggml_tensor * state = copy->src[0];
+    if (copy->op != GGML_OP_CPY || !(copy->flags & GGML_TENSOR_FLAG_COMPUTE) || copy->type != GGML_TYPE_F32 || !ggml_is_contiguous(copy) ||
+            state->view_src != node || state->type != GGML_TYPE_F32 || !ggml_is_contiguous(state) || (state->flags & GGML_TENSOR_FLAG_OUTPUT) ||
+            state->data != (char *) node->data + out_size || ggml_nbytes(state) != state_size || ggml_nbytes(copy) != state_size) {
+        return 0;
+    }
+
+    //Nobody else may want the state, and the only other view is of the output
+    int n_other = ggml_node_get_use_count(cgraph, node_n) - 1;
+    bool found = false;
+    for (int i = node_n + 1; i < cgraph->n_nodes && i < node_n + 128 && (n_other > 0 || !found); i++) {
+        const struct ggml_tensor * view = cgraph->nodes[i];
+        if (view == state) {
+            found = view->src[0] == node && ggml_node_get_use_count(cgraph, i) == 1;
+            if (!found) {
+                return 0;
+            }
+        } else if (view->src[0] == node) {
+            if (view->op != GGML_OP_VIEW || (char *) view->data + ggml_nbytes(view) > (char *) node->data + out_size) {
+                return 0;
+            }
+            n_other--;
+        }
+    }
+    if (n_other != 0 || !found) {
+        return 0;
+    }
+    for (int i = 0; i < GGML_MAX_SRC; i++) {
+        const struct ggml_tensor * src = node->src[i];
+        if (src && !ggml_apart(src->data, ggml_nbytes(src), copy->data, state_size) && !(i == 5 && src->data == copy->data)) {
+            return 0;
+        }
+    }
+
+    ggml_compute_forward_gated_delta_net_to(params, node, (float *) copy->data);
+    return copy_n - node_n;
+}
+
 static int ggml_cpu_try_fuse_ops(
         const struct ggml_cgraph * cgraph,
         const int node_n,
@@ -3401,6 +3460,10 @@ static int ggml_cpu_try_fuse_ops(
     }
 
     struct ggml_tensor * node = cgraph->nodes[node_n];
+
+    if (node->op == GGML_OP_GATED_DELTA_NET) {
+        return ggml_cpu_state_in_place(cgraph, node_n, params);
+    }
 
     if (node->op == GGML_OP_RMS_NORM) {
         // RMS_NORM + MUL fusion

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <vector>
 
 // ggml_compute_forward_dup
 
@@ -11524,13 +11525,104 @@ static void ggml_compute_forward_gated_delta_net_one_chunk(
 }
 
 
+bool ggml_gated_delta_net_by_rows(const ggml_tensor * dst) {
+    //One gate a head and one state at the end
+    return dst->src[0]->type == GGML_TYPE_F32 && dst->src[3]->ne[0] == 1 && ggml_get_op_params_i32(dst, 0) == 1 && ggml_sums_on(GGML_SUMS_STATE);
+}
+
+//One token more on a row of the state, in the same order as above
+static inline void gated_delta_net_step(int64_t n, float * row, const float * k, float v, float g, float beta) {
+    for (int64_t i = 0; i < n; ++i) {
+        row[i] *= g;
+    }
+    float sum = 0.0f;
+    ggml_vec_dot_f32(n, &sum, 0, row, 0, k, 0, 1);
+    const float delta = (v - sum) * beta;
+    ggml_vec_mad_f32(n, row, k, delta);
+}
+
+//The same sums a row of the state at a time, through all tokens. No row needs another one, so each stays in the
+//core's nearest cache. state_out can be where the state comes from
+static void ggml_compute_forward_gated_delta_net_rows(
+        const ggml_tensor * dst,
+        float * state_out,
+        int64_t ir0,
+        int64_t ir1) {
+    const ggml_tensor * q     = dst->src[0];
+    const ggml_tensor * k     = dst->src[1];
+    const ggml_tensor * v     = dst->src[2];
+    const ggml_tensor * g     = dst->src[3];
+    const ggml_tensor * beta  = dst->src[4];
+    const ggml_tensor * state = dst->src[5];
+    const ggml_tensor * pk    = dst->src[6];
+    const ggml_tensor * pv    = dst->src[7];
+    const ggml_tensor * pgb   = dst->src[8];
+
+    const int64_t S = v->ne[0];
+    const int64_t H = v->ne[1];
+    const int64_t n_tokens = v->ne[2];
+    const int64_t n_pend   = pk ? ggml_get_op_params_i32(dst, 1) : 0;
+    const bool    keep     = pk && ggml_get_op_params_i32(dst, 2) != 0;
+    const float   scale    = 1.0f / sqrtf((float) S);
+
+    std::vector<float> gates(n_pend + n_tokens);
+    std::vector<float> scratch(keep ? S : 0);
+
+    for (int64_t ir = ir0; ir < ir1; ++ir) {
+        const int64_t iv1 = ir % H; // head_index
+        const int64_t iv3 = ir / H; // sequence
+        const int64_t n_r = pk ? ((const int32_t *) dst->src[9]->data)[iv3] : 0;
+        GGML_ASSERT(n_r >= 0 && n_r <= n_pend);
+
+        const auto at = [&](const ggml_tensor * t, int64_t i1, int64_t i2) {
+            return (const float *) ((const char *) t->data + (iv3/(v->ne[3]/t->ne[3]))*t->nb[3] + i2*t->nb[2] + (i1 % t->ne[1])*t->nb[1]);
+        };
+        for (int64_t t = 0; t < n_r; ++t) {
+            gates[t] = expf(at(pgb, iv1, t)[0]);
+        }
+        for (int64_t t = 0; t < n_tokens; ++t) {
+            gates[n_pend + t] = expf(at(g, iv1, t)[0]);
+        }
+
+        const float * s_in  = (const float *) ((const char *) state->data + iv3*state->nb[3]) + iv1*S*S;
+        float       * s_out = state_out + (iv3*H + iv1)*S*S;
+        float       * attn  = (float *) dst->data + (iv3*n_tokens*H + iv1)*S;
+
+        for (int64_t j = 0; j < S; ++j) {
+            float * row = keep ? scratch.data() : s_out + j*S;
+            if (row != s_in + j*S) {
+                memcpy(row, s_in + j*S, S*sizeof(float));
+            }
+            for (int64_t t = 0; t < n_r; ++t) {
+                gated_delta_net_step(S, row, at(pk, iv1, t), at(pv, iv1, t)[j], gates[t], at(pgb, iv1, n_pend + t)[0]);
+            }
+            if (keep && (n_r > 0 || s_out != s_in)) {
+                memcpy(s_out + j*S, row, S*sizeof(float));
+            }
+            for (int64_t t = 0; t < n_tokens; ++t) {
+                gated_delta_net_step(S, row, at(k, iv1, t), at(v, iv1, t)[j], gates[n_pend + t], at(beta, iv1, t)[0]);
+                float sum = 0.0f;
+                ggml_vec_dot_f32(S, &sum, 0, row, 0, at(q, iv1, t), 0, 1);
+                attn[t*S*H + j] = sum * scale;
+            }
+        }
+    }
+}
+
 template <typename T>
 static void ggml_compute_forward_gated_delta_net_t(
         const ggml_compute_params * params,
-        ggml_tensor * dst) {
+        ggml_tensor * dst,
+        float * state_out) {
 
     ggml_tensor * V = dst->src[2];
     int64_t nr = V->ne[1] * V->ne[3];
+
+    const bool by_rows = std::is_same_v<T, float> && ggml_gated_delta_net_by_rows(dst);
+    GGML_ASSERT(by_rows || !state_out);
+    if (by_rows && !state_out) {
+        state_out = (float *) dst->data + ggml_nelements(V);
+    }
 
     // disable for NUMA
     const bool disable_chunking = ggml_is_numa();
@@ -11561,7 +11653,11 @@ static void ggml_compute_forward_gated_delta_net_t(
         const int64_t ir0 = dr * current_chunk;
         const int64_t ir1 = MIN(ir0 + dr, nr);
 
-        ggml_compute_forward_gated_delta_net_one_chunk<T>(params, dst, ir0, ir1);
+        if (by_rows) {
+            ggml_compute_forward_gated_delta_net_rows(dst, state_out, ir0, ir1);
+        } else {
+            ggml_compute_forward_gated_delta_net_one_chunk<T>(params, dst, ir0, ir1);
+        }
         current_chunk = ggml_threadpool_chunk_add(params->threadpool, 1);
     }
 }
@@ -11569,16 +11665,23 @@ static void ggml_compute_forward_gated_delta_net_t(
 void ggml_compute_forward_gated_delta_net(
         const ggml_compute_params * params,
         ggml_tensor * dst) {
+    ggml_compute_forward_gated_delta_net_to(params, dst, nullptr);
+}
+
+void ggml_compute_forward_gated_delta_net_to(
+        const ggml_compute_params * params,
+        ggml_tensor * dst,
+        float * state_out) {
     const ggml_tensor * src0 = dst->src[0];
 
     switch (src0->type) {
         case GGML_TYPE_F32:
             {
-                ggml_compute_forward_gated_delta_net_t<float>(params, dst);
+                ggml_compute_forward_gated_delta_net_t<float>(params, dst, state_out);
             } break;
         case GGML_TYPE_BF16:
             {
-                ggml_compute_forward_gated_delta_net_t<ggml_bf16_t>(params, dst);
+                ggml_compute_forward_gated_delta_net_t<ggml_bf16_t>(params, dst, state_out);
             } break;
         default:
             {
