@@ -3449,6 +3449,56 @@ static int ggml_cpu_state_in_place(const struct ggml_cgraph * cgraph, int node_n
     return copy_n - node_n;
 }
 
+//Whether one thread is as quick with it as all of them, counting the wait for each other
+static bool ggml_cpu_alone(const struct ggml_tensor * node) {
+    if (ggml_is_empty(node)) {
+        return true;
+    }
+    size_t most = 16384;
+    switch (node->op) {
+        case GGML_OP_ADD:
+        case GGML_OP_SUB:
+        case GGML_OP_MUL:
+        case GGML_OP_DIV:
+        case GGML_OP_SCALE:
+        case GGML_OP_CPY:
+        case GGML_OP_CONT:
+        case GGML_OP_REPEAT:
+        case GGML_OP_CONCAT:
+        case GGML_OP_FILL:
+        case GGML_OP_GET_ROWS:
+        case GGML_OP_SET_ROWS:
+        case GGML_OP_CLAMP:
+            break;
+        case GGML_OP_ROPE:
+        case GGML_OP_SUM_ROWS:
+        case GGML_OP_ARGSORT:
+        case GGML_OP_SOFT_MAX:
+            most = 4096;
+            break;
+        case GGML_OP_UNARY:
+            most = 1024;
+            break;
+        case GGML_OP_CUSTOM: {
+            struct ggml_custom_op_params p;
+            memcpy(&p, node->op_params, sizeof(p));
+            return p.n_tasks == 1;
+        }
+        default:
+            return false;
+    }
+    if (ggml_nbytes(node) > most) {
+        return false;
+    }
+    //Something large can go into a small sum
+    for (int i = 0; i < GGML_MAX_SRC && node->src[i]; i++) {
+        if (node->op != GGML_OP_GET_ROWS && node->op != GGML_OP_SET_ROWS && ggml_nelements(node->src[i]) > 4096) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static int ggml_cpu_try_fuse_ops(
         const struct ggml_cgraph * cgraph,
         const int node_n,
@@ -3515,6 +3565,8 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
     GGML_PRINT_DEBUG("thread #%d compute-start cplan %p last-graph %d\n", state->ith, (const void *)cplan, state->last_graph);
 #endif
 
+    const bool sums_alone = params.nth > 1 && !cplan->use_ref && ggml_sums_on(GGML_SUMS_ALONE);
+
     for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort, memory_order_relaxed) != node_n; node_n++) {
         struct ggml_tensor * node = cgraph->nodes[node_n];
 
@@ -3524,6 +3576,34 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
         }
 
         if ((node->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
+            continue;
+        }
+
+        //One thread goes through all the small steps in a row while the others wait for it once
+        if (sums_alone && ggml_cpu_alone(node)) {
+            struct ggml_compute_params one = params;
+            one.nth = 1;
+            for (;;) {
+                if (state->ith == 0) {
+                    ggml_compute_forward(&one, node);
+                }
+                int next = node_n + 1;
+                while (next < cgraph->n_nodes && (ggml_op_is_empty(cgraph->nodes[next]->op) || !(cgraph->nodes[next]->flags & GGML_TENSOR_FLAG_COMPUTE))) {
+                    next++;
+                }
+                if (next == cgraph->n_nodes || !ggml_cpu_alone(cgraph->nodes[next])) {
+                    break;
+                }
+                node_n = next;
+                node   = cgraph->nodes[next];
+            }
+            if (state->ith == 0 && cplan->abort_callback && cplan->abort_callback(cplan->abort_callback_data)) {
+                atomic_store_explicit(&tp->abort, node_n + 1, memory_order_relaxed);
+                tp->ec = GGML_STATUS_ABORTED;
+            }
+            if (node_n + 1 < cgraph->n_nodes) {
+                ggml_barrier(state->threadpool);
+            }
             continue;
         }
 
