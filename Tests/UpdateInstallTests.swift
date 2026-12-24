@@ -50,7 +50,7 @@ private struct Workbench
         var install = UpdateInstall(app: app, file: ReleaseFile(url: URL(string: "https://example.com")!, bytes: 1, sha256: ""), version: AppVersion(says ?? version)!,
                                     current: AppVersion("0.4")!, rules: rules, work: work)
         try? FileManager.default.removeItem(at: install.image)
-        Workbench.run("/usr/bin/hdiutil", ["create", "-quiet", "-volname", "Localise test", "-srcfolder", source.path, "-fs", "HFS+", "-format", "UDZO", install.image.path])
+        Workbench.run("/usr/bin/hdiutil", ["makehybrid", "-quiet", "-hfs", "-default-volume-name", "Localise test", "-o", install.image.path, source.path])
         Workbench.run("/usr/bin/codesign", ["--sign", "-", "--identifier", image, install.image.path])
         install.file = ReleaseFile(url: install.file.url, bytes: Int64(ModelPaths.fileSize(install.image) ?? 0), sha256: try RunningSHA256.ofFile(install.image) ?? "")
         return install
@@ -154,6 +154,12 @@ func runUpdateInstallTests() async
         try bench.make(fresh, version: "0.5", team: "theirs")
         expectEqual(bench.problem { try install.swap(fresh) }, .notOurs)
         expectEqual(bench.installed, "0.4")
+
+        //When even the old one cannot go back, it is never cleared up
+        try FileManager.default.moveItem(at: bench.app, to: bench.folder.appendingPathComponent("moved.app"))
+        if case .notPutBack = bench.problem({ try install.putBack(fresh) }) {} else { expect(false, "it says so") }
+        UpdateInstall.tidy(app: bench.app, work: bench.work)
+        expect(FileManager.default.fileExists(atPath: fresh.path))
     }
 
     test("Install: killed half way, there is always a whole app in place, and the next start clears up")

@@ -131,7 +131,7 @@ extension AppState
         Task
         {
             await last?.settle() //It may still be clearing up the same file
-            job.start()
+            if job.state != .cancelled { job.start() }
         }
     }
 
@@ -171,7 +171,7 @@ extension AppState
         case .ready: return "It has downloaded. \(AppInfo.name) closes and opens again as the new version.\(loadedModel == nil ? "" : " You will have to open the model again.")"
         case .preparing: return "Checking the new version…"
         case .waiting(let reason): return "\(AppInfo.name) restarts when \(reason)."
-        case .failed(let reason): return "\(reason) Nothing was changed."
+        case .failed(let reason): return reason
         }
     }
 
@@ -207,19 +207,18 @@ extension AppState
                 do { try UpdateFinish.start(app: install.app, old: made) }
                 catch
                 {
-                    if let reason = UpdateInstall.exchange(made, install.app) { throw UpdateProblem.notSwapped(reason) }
+                    try install.putBack(made)
                     throw error
                 }
                 closeForUpdate()
             }
             catch
             {
-                //After a swap that could not be undone, that folder holds the only good copy
-                if case .notSwapped = error as? UpdateProblem {}
-                else if let fresh { try? FileManager.default.removeItem(at: fresh.deletingLastPathComponent()) }
+                let unchanged = (error as? UpdateProblem)?.changedNothing != false
+                if unchanged, let fresh { try? FileManager.default.removeItem(at: fresh.deletingLastPathComponent()) }
                 guard !(error is CancellationError) else { return }
                 updateJob?.discard(includingFinished: true)
-                updateStage = .failed(error.localizedDescription)
+                updateStage = .failed(error.localizedDescription + (unchanged ? " Nothing was changed." : ""))
             }
         }
     }

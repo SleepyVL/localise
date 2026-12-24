@@ -63,6 +63,13 @@ enum UpdateProblem: Error, LocalizedError, Equatable
     case notOurs
     case wrongVersion
     case notSwapped(String)
+    case notPutBack(String)
+
+    var changedNothing: Bool
+    {
+        if case .notPutBack = self { return false }
+        return true
+    }
 
     var errorDescription: String?
     {
@@ -76,6 +83,7 @@ enum UpdateProblem: Error, LocalizedError, Equatable
         case .notOurs: return "The download is not signed by the maker of this copy, or Apple has not checked it."
         case .wrongVersion: return "The download is not the version it should be."
         case .notSwapped(let reason): return "The new version could not be put in place: \(reason)."
+        case .notPutBack(let reason): return "The new version is not right, and the old one could not be put back: \(reason). Download \(AppInfo.name) again and drag it onto Applications."
         }
     }
 }
@@ -164,9 +172,16 @@ struct UpdateInstall
         do { try check(app) }
         catch
         {
-            if let reason = UpdateInstall.exchange(fresh, app) { throw UpdateProblem.notSwapped(reason) }
+            try putBack(fresh)
             throw error
         }
+    }
+
+    func putBack(_ old: URL) throws
+    {
+        guard let reason = UpdateInstall.exchange(old, app) else { return }
+        try? FileManager.default.removeItem(at: note) //That folder now holds the only good copy, so it must not be cleared up
+        throw UpdateProblem.notPutBack(reason)
     }
 
     static func exchange(_ one: URL, _ other: URL) -> String?
