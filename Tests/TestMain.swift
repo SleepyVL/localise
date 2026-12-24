@@ -158,6 +158,7 @@ enum TestMain
         runModelPickTests()
         runPageWordsTests()
         await runUpdateTests()
+        await runUpdateInstallTests()
 
         print()
         print("\(TestRun.passed) passed, \(TestRun.failed) failed")

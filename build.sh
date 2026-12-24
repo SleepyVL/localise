@@ -55,6 +55,10 @@ BUNDLE_ID="$(read_info bundleID)"
 VERSION="$(read_info version)"
 MIN_MACOS="15.0"
 
+#A quick build is only for this Mac, so it does not ask for the key in the keychain
+if [ "$NATIVE" -eq 1 ]; then LOCALISE_SIGNER="${LOCALISE_SIGNER:--}"; fi
+. Tools/signing.sh
+
 mkdir -p build
 
 if [ "$TEST" -eq 1 ]; then
@@ -144,7 +148,7 @@ for ENGINE in ${BUNDLED_ENGINES[@]+"${BUNDLED_ENGINES[@]}"}; do
     SIGNED=0
     while IFS= read -r -d '' FILE; do
         if file -b "$FILE" | grep -q "Mach-O"; then
-            codesign --force --sign - "$FILE" 2>/dev/null
+            sign "$FILE"
             SIGNED=$((SIGNED + 1))
         fi
     done < <(find "$TARGET" -type f -print0)
@@ -224,9 +228,9 @@ else
     rm -f "build/$APP_NAME-arm64" "build/$APP_NAME-x86_64"
 fi
 
-#Ad-hoc signature, so no Apple developer account is needed
-echo "  signing"
-codesign --force --sign - "$BUNDLE"
+#The app comes last, as its signature covers everything inside
+echo "  signing $([ "$SIGNER" = "-" ] && echo "ad hoc, as there is no Developer ID" || echo "with a Developer ID")"
+sign "$BUNDLE"
 
 if [ "$NATIVE" -eq 1 ] && [ "$INSTALL" -eq 1 ]; then
     echo
@@ -262,7 +266,7 @@ fi
 echo "  installing to /Applications"
 rm -rf "$INSTALLED"
 mv "$BUNDLE" "$INSTALLED"
-codesign --force --sign - "$INSTALLED"
+sign "$INSTALLED"
 
 echo
 echo "Installed $INSTALLED"
