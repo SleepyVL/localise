@@ -356,7 +356,7 @@ struct DraftingControl: View
                     .toggleStyle(.switch)
                     .controlSize(.mini)
                     .tint(Theme.accent)
-                    .disabled(drafting == .engineLacksIt || drafting == .refused)
+                    .disabled(drafting == .engineLacksIt || drafting == .refused || drafting == .notStarted)
             }
             .help("This model carries a small block that guesses the next few tokens, which the model then checks in one go. Where it was measured with this engine it wrote faster. The wording of a reply can differ a little from one written without it. A change applies the next time the model loads.")
         }
@@ -370,6 +370,7 @@ struct DraftingControl: View
         case .off: return "Off"
         case .engineLacksIt: return "Not in this engine"
         case .refused: return "Off, it does not work with this file"
+        case .notStarted: return "Off, the engine could not start it"
         case .notOffered: return ""
         }
     }
