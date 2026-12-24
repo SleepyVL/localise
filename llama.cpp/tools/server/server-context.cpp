@@ -1425,7 +1425,7 @@ private:
 
                 //Without this it starts new threads for every graph, while those of the model still look for work
                 //LLAMA_DRAFT_OWN_THREADS=1: as before, for tests
-                if (!has_draft && llama_n_threads(ctx_dft) == llama_n_threads(ctx_tgt) &&
+                if (ctx_dft != nullptr && !has_draft && llama_n_threads(ctx_dft) == llama_n_threads(ctx_tgt) &&
                         llama_n_threads_batch(ctx_dft) == llama_n_threads_batch(ctx_tgt) && !getenv("LLAMA_DRAFT_OWN_THREADS")) {
                     llama_init->share_threads(ctx_dft);
                 }
