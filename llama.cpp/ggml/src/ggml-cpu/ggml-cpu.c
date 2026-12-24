@@ -16,6 +16,7 @@
 #include "common.h"
 #include "tiled/tiled.h"
 #include "moe-disk.h"
+#include "sums.h"
 
 #if defined(_MSC_VER) || defined(__MINGW32__)
 #include <malloc.h> // using malloc.h with MSC/MINGW
@@ -1209,6 +1210,25 @@ static inline void ggml_deinterleave_f32(
 #define GGML_SGEMM_ROWS 2
 #endif
 
+// takes the next rows of a product: many at first, few at the end, as the slow cores of an Apple chip would keep the rest waiting
+// false when there are none left
+static bool ggml_take_rows(atomic_int * next, int64_t n_rows, size_t row_size, int nth, int64_t * start, int64_t * end) {
+    const int64_t least = 1 + 8192/(int64_t) row_size;
+    int first = atomic_load_explicit(next, memory_order_relaxed);
+    int64_t n;
+    do {
+        n = n_rows - first;
+        if (n <= 0) {
+            return false;
+        }
+        n = MIN(n, MAX(least, n/(3*nth)));
+    } while (!atomic_compare_exchange_weak_explicit(next, &first, first + (int) n, memory_order_relaxed, memory_order_relaxed));
+
+    *start = first;
+    *end   = first + n;
+    return true;
+}
+
 static void ggml_compute_forward_mul_mat_one_chunk(
     const struct ggml_compute_params * params,
     struct ggml_tensor * dst,
@@ -1546,9 +1566,11 @@ UseGgmlGemm1:;
     #endif
     }
 
+    const bool take_rows = ne1*ne2*ne3 <= 16 && ne0 >= nth && ne0 < INT32_MAX && vec_dot_num_rows == 1 && ggml_sums_on(GGML_SUMS_SPLIT);
+
     if (ith == 0) {
         // Every thread starts at ith, so the first unprocessed chunk is nth.  This save a bit of coordination right at the start.
-        atomic_store_explicit(&params->threadpool->current_chunk, nth, memory_order_relaxed);
+        atomic_store_explicit(&params->threadpool->current_chunk, take_rows ? 0 : nth, memory_order_relaxed);
     }
 
     ggml_barrier(params->threadpool);
@@ -1583,6 +1605,15 @@ UseGgmlGemm2:;
 
     // This is the size of the rest of the dimensions of the result
     const int64_t nr1 = ne1 * ne2 * ne3;
+
+    if (take_rows) {
+        int64_t start, end;
+        while (ggml_take_rows(&params->threadpool->current_chunk, nr0, nb01, nth, &start, &end)) {
+            ggml_compute_forward_mul_mat_one_chunk(params, dst, src0->type, 1, start, end, 0, nr1);
+        }
+        ggml_compute_forward_mul_mat_scale(params, dst);
+        return;
+    }
 
     // Now select a reasonable chunk size.
     int chunk_size = 16;
@@ -1917,10 +1948,12 @@ static void ggml_compute_forward_mul_mat_id(
         }
     }
 
+    const bool take_rows = ids->ne[1] <= 16 && ne01 >= nth && ggml_sums_on(GGML_SUMS_SPLIT);
+
     // reset current_chunk
     for (int cur_a = ith; cur_a < n_as; cur_a += nth) {
         atomic_int * current_chunk_ctr = (atomic_int *)(atomic_current_chunk + cur_a);
-        *current_chunk_ctr = nth;
+        *current_chunk_ctr = take_rows ? 0 : nth;
     }
 
     ggml_barrier(params->threadpool);
@@ -1952,6 +1985,18 @@ static void ggml_compute_forward_mul_mat_id(
 
         const int64_t nr0 = ne01;
         const int64_t nr1 = cne1;
+
+        if (take_rows) {
+            int64_t start, end;
+            while (ggml_take_rows((atomic_int *)(atomic_current_chunk + cur_a), nr0, nb01, nth, &start, &end)) {
+                ggml_compute_forward_mul_mat_id_one_chunk(
+                    dst, src0, src1, ids, cur_a,
+                    start, end, 0, nr1,
+                    src0_cur, matrix_rows, row_size, src1_cont, wdata
+                );
+            }
+            continue;
+        }
 
         int chunk_size = 16;
         if (nr0 == 1 || nr1 == 1) {
