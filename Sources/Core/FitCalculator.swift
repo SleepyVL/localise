@@ -52,7 +52,9 @@ enum FitNumbers
     static let DISK_LEAST_PART: UInt64 = 8 //Keeping less than an eighth was never tried
     static let DISK_READING_STEP = 2048
     static let DISK_TRIED: Set<String> = ["qwen4exp"]
-    static let CHIP_READS_FROM = 0 //In the SSD mode the graphics chip reads prompts in batches of this many tokens or more, the engine takes 32 as the least. 0 is off, until it has been checked
+    static let CHIP_READS_FROM = 64 //In the SSD mode the graphics chip reads prompts in batches of this many tokens or more. 0 is off, 32 the least
+    static let CHIP_READING_BYTES: UInt64 = 300 * MemoryBudget.MEGABYTE //About 250 measured with Qwen4 at the length below
+    static let CHIP_READING_CONTEXT = 16_384
     static let SPARE_LEAST_BYTES: UInt64 = 256 * MEGABYTE
     static let SPARE_MOST_BYTES: UInt64 = 2 << 30
     static let POINTS_LEAST = 4 //A turn makes up to three. With these a reply can be made again and the last message changed without reading the chat again
@@ -631,10 +633,17 @@ enum FitCalculator
         return (min(budget.ramBytes / 100 * FitNumbers.DISK_SHARE_PERCENT, budget.gpuBytes), max(budget.ramBytes / 100 * FitNumbers.DISK_KEPT_PERCENT, rest))
     }
 
-    //The graphics chip's own working memory, and one layer's experts copied there. From the source, not yet measured
-    static func chipReadingBytes(_ info: GGUFInfo, working: UInt64) -> UInt64
+    //What it takes more when the graphics chip reads the prompts
+    static func chipReadingBytes(contextLength: Int, working: (Int) -> UInt64) -> UInt64
     {
-        working + (layout(of: info).expertBytes.max() ?? 0)
+        let measured = working(FitNumbers.CHIP_READING_CONTEXT)
+        return FitNumbers.CHIP_READING_BYTES + max(working(contextLength), measured) - measured
+    }
+
+    //Checked with Qwen4 only, and never together with a picture reader
+    static func chipReads(_ info: GGUFInfo, budget: MemoryBudget) -> Bool
+    {
+        FitNumbers.DISK_TRIED.contains(info.architecture) && budget.setAsideBytes == 0 && !info.hasFailed(.graphics)
     }
 
     static func fromDisk(info: GGUFInfo, contextLength: Int, budget: MemoryBudget, flashAttention: Bool) -> LoadEstimate
@@ -653,8 +662,8 @@ enum FitCalculator
         let saved = savedBytes(info, contextLength: contextLength)
         estimate.contextBytes = UInt64(Double(sumOfCache(contextLength)) * max(learned.cache, 1))
         let working = UInt64(Double(sumOfWorking(contextLength)) * max(learned.working, 1))
-        estimate.chipReadsFrom = info.hasFailed(.graphics) ? 0 : budget.chipReadsFrom
-        estimate.chipReadingBytes = estimate.chipReadsFrom > 0 ? chipReadingBytes(info, working: sumOfWorking(contextLength)) : 0
+        estimate.chipReadsFrom = chipReads(info, budget: budget) ? budget.chipReadsFrom : 0
+        estimate.chipReadingBytes = estimate.chipReadsFrom > 0 ? chipReadingBytes(contextLength: contextLength, working: sumOfWorking) : 0
         let used = info.sharedRead + layout.chunkExpertBytes + estimate.contextBytes + working + estimate.chipReadingBytes + saved + FitNumbers.HOST_OVERHEAD_BYTES + budget.setAsideBytes
         let (room, most) = diskRoom(budget)
         let limit = min(room, info.memoryCeiling ?? room)
@@ -678,7 +687,7 @@ enum FitCalculator
         estimate.verdict = .partlyOnCPU
         estimate.notes = ["This model is bigger than the memory this Mac can give it. Localise keeps \(ByteText.string(kept)) of its experts in memory and reads the others from the SSD when they are needed. It only reads the model and never writes to it, and reading does not wear an SSD the way writing does.",
                           "Long messages and documents take a while to read. If other apps need the memory, Localise gives some back and replies get slower."]
-        if !FitNumbers.DISK_TRIED.contains(info.architecture), info.speed(estimate) == nil { estimate.notes.append("This way of running has not been tried with this kind of model yet, so its speed is a guess until the first replies.") }
+        if !FitNumbers.DISK_TRIED.contains(info.architecture), info.speed(estimate) == nil { estimate.notes.append("Its speed has not been measured with this kind of model yet, so it is a guess until the first replies.") }
         return estimate
     }
 

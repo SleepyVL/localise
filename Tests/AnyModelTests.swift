@@ -399,7 +399,13 @@ func runAnyModelTests()
     test("Any model: from the SSD the graphics chip reads the prompts only when that is switched on and the engine can")
     {
         let mac = MadeUpMac.apple("Apple M4", 16)
-        for info in [try MadeUpModel.glmFlash.info(), try realModel(as: "qwen4exp")]
+        var on = try mac.budget()
+        on.chipReadsFrom = 64
+        expectEqual(FitCalculator.plan(info: try MadeUpModel.glmFlash.info(), budget: on).chipReadsFrom, 0, "only kinds it was checked with")
+        var pictures = on
+        pictures.setAsideBytes = 900 * MB
+        expectEqual(FitCalculator.plan(info: try realModel(as: "qwen4exp"), budget: pictures).chipReadsFrom, 0, "not with a picture reader")
+        for info in [try realModel(as: "qwen4exp")]
         {
             let usual = try plan(info, mac)
             expect(usual.strategy == .fromDisk && usual.chipReadsFrom == 0, "not with an engine that does not list it")

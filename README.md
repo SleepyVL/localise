@@ -141,11 +141,15 @@ What to expect, from the tests with Qwen4 35B A3B on the MacBook Air unless it s
   unless another program was made to take nearly all the memory.
 - **It gives memory back.** When other apps need the memory it keeps fewer experts, and replies get slower until there is
   room again.
-- **The model is not made simpler.** Given the same text, it rated every next word exactly as the engine run the ordinary
-  way on the processor, at all 308 places that were compared. While it writes it also guesses up to two tokens ahead and
+- **The model is not made simpler.** Run on the processor alone, it rated every next word exactly as the engine run the
+  ordinary way, at all 308 places that were compared. With Qwen4 the graphics chip reads the messages, which is much faster
+  but rounds numbers a little differently, so a reply can be worded differently. Over 4,096 places in stories, code, a table
+  and sums it was no worse at rating the next word: its loss was 1.068, against 1.071 on the processor alone (lower is
+  better). While it writes it also guesses up to two tokens ahead and
   checks them together, which can change the wording of a reply, as it does for any model that drafts. Models without a
   drafting block do not do this.
-- **Long messages are slow to read**, at about 60 tokens a second, so a text of 1,500 words takes about 40 seconds.
+- **Long messages take a while to read.** With Qwen4 the graphics chip reads TODO-READ tokens a second. Other kinds, and Qwen4
+  with its picture file, are read by the processor, at about 50 tokens a second on that Mac.
 - **It still needs some memory**: for the chat, the parts that every word uses, and at least an eighth of the experts. A Mac
   with 8 GB is too small for Qwen4 35B A3B this way.
 
@@ -395,8 +399,8 @@ panel at a time, so opening the chat settings puts the sidebar away. Widen the w
 - If memory runs out while a model opens, Localise tries a smaller setup, up to four times, and says so when one works. For a
   day it then starts with less, unless other apps had taken the memory. A choice you made under How it runs is left alone.
   This has been tested with a stand-in for the engine, not by filling a Mac's memory.
-- If the drive a model is on is pulled out, a model that is read from it as it runs ends the reply with an error. Run any
-  other way, the engine can still stop.
+- If the drive a model is on is pulled out while a reply is written, a model that is read from it as it runs ends the reply
+  with an error. Run any other way, or while a message is still being read, the engine can stop.
 - If the app itself crashes, macOS writes a report to `~/Library/Logs/DiagnosticReports/`,
   in a file whose name starts with `Localise`. Help > Show Crash Reports opens that folder,
   and the same reports are in the Console app under Crash Reports.
