@@ -34,6 +34,7 @@ struct Sidebar: View
 
             ChatList()
 
+            if let news = state.updateNews { UpdateCard(news: news) }
             SidebarDownloads()
             Hairline()
             SidebarItem(screen: .settings)

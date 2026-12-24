@@ -79,7 +79,17 @@ struct SettingsScreen: View
             }
             PageSection(title: "About")
             {
-                PageRow(title: AppInfo.name, detail: "Engine: \(engineLine)") { Text("Version \(AppInfo.version)").font(Theme.body).foregroundStyle(Theme.secondary).textSelection(.enabled) }
+                PageRow(title: AppInfo.name, detail: "Engine: \(engineLine)")
+                { 
+                    Text("Version \(AppInfo.version)").font(Theme.body).foregroundStyle(Theme.secondary).textSelection(.enabled)
+                    if let news = state.newsOfThisVersion { Button("What's new") { state.shownNews = news }.buttonStyle(StandardButtonStyle(large: true)) }
+                }
+                PageRow(title: "Tell me about new versions", detail: state.updateWords)
+                {
+                    if let newer = state.newerVersion { Button("See it") { state.shownNews = newer }.buttonStyle(StandardButtonStyle(large: true)) }
+                    else { Button("Check now") { Task { await state.checkForUpdates() } }.buttonStyle(StandardButtonStyle(large: true)).disabled(state.updateCheck == .asking) }
+                    PageSwitch(isOn: $state.settings.checksForUpdates, name: "Tell me about new versions")
+                }
             }
         }
     }

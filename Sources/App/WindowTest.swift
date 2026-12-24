@@ -137,6 +137,12 @@ enum WindowTest
             print(SelfTest.failures == 0 ? "\nWindow self-test passed" : "\nWindow self-test FAILED (\(SelfTest.failures))")
             return SelfTest.failures == 0 ? 0 : 1
         }
+        if arguments.contains("updates")
+        {
+            await UpdateTest.run(window, state)
+            print(SelfTest.failures == 0 ? "\nWindow self-test passed" : "\nWindow self-test FAILED (\(SelfTest.failures))")
+            return SelfTest.failures == 0 ? 0 : 1
+        }
         if arguments.contains("presets")
         {
             await PresetTest.run(window, state)

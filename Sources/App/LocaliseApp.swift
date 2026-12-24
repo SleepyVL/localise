@@ -119,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate
         {
             MainActor.assumeIsolated { WindowKeeper.shared.openIfMissing() }
         }
+        if WindowTest.requested == nil { state.watchForUpdates() }
         if let arguments = WindowTest.requested
         {
             Task
@@ -208,6 +209,10 @@ struct AppCommands: Commands
     {
         //The menus exist without a window, so the opener is handed over here
         let _ = WindowKeeper.shared.setOpener { openWindow(id: LocaliseApp.WINDOW_ID) }
+        CommandGroup(after: .appInfo)
+        {
+            Button("Check for Updates…") { Task { await state.checkFromMenu() } }
+        }
         CommandGroup(replacing: .appSettings)
         {
             Button("Settings…") { state.screen = .settings }

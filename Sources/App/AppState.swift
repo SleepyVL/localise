@@ -25,10 +25,18 @@ final class AppState: ObservableObject
         didSet
         {
             if settings != oldValue { settings.save() }
+            if settings.checksForUpdates != oldValue.checksForUpdates { watchForUpdates() }
             if settings.forceDark != oldValue.forceDark { AppLook.apply(alwaysDark: settings.forceDark) }
         }
     }
     @Published var settingsProblem: String? //Set when settings.json was unreadable and had to be put aside
+
+    @Published var releases: [AppRelease] = []
+    @Published var updateCheck = UpdateCheck.notYet
+    @Published var shownNews: UpdateNews?
+    @Published var updateAnswer: String? //What the menu item found when there is nothing newer
+    @Published var fetchedVersion: AppVersion? //Its download was started
+    var updateTask: Task<Void, Never>?
 
     @Published var engines: [Engine] = []
     @Published var engine: Engine?

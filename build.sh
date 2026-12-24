@@ -89,6 +89,7 @@ if [ ! -f Resources/AppIcon.icns ] || [ Tools/makeicon.swift -nt Resources/AppIc
     rm -rf "$ICONSET"
 fi
 cp Resources/AppIcon.icns "$CONTENTS/Resources/AppIcon.icns"
+cp CHANGES.md "$CONTENTS/Resources/CHANGES.md"
 
 #Adds the engines for the wanted processors, and builds any that are missing or older than their source
 for ENGINE_ARCH in $ENGINE_ARCHS; do

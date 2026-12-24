@@ -76,6 +76,9 @@ struct AppSettings: Codable, Equatable
     var modelUse: [String: ModelUse] = [:]
     var modelOrder = ModelOrder.recent
     var settingsBeforeOpening = true
+    var checksForUpdates = true
+    var skippedVersion = "" //A newer version that was put away
+    var lastVersion = AppInfo.version //The one whose changes were last shown
     var contextFormat = AppSettings.CONTEXT_FORMAT
 
     static let LAYOUT_FORMAT = 2
@@ -128,6 +131,9 @@ struct AppSettings: Codable, Equatable
         showFigures = try container.decodeIfPresent(Bool.self, forKey: .showFigures) ?? !named
         modelUse = (try? container.decodeIfPresent([String: ModelUse].self, forKey: .modelUse)) ?? [:]
         modelOrder = (try? container.decodeIfPresent(ModelOrder.self, forKey: .modelOrder)) ?? defaults.modelOrder
+        checksForUpdates = (try? container.decodeIfPresent(Bool.self, forKey: .checksForUpdates)) ?? defaults.checksForUpdates
+        skippedVersion = (try? container.decodeIfPresent(String.self, forKey: .skippedVersion)) ?? defaults.skippedVersion
+        lastVersion = (try? container.decodeIfPresent(String.self, forKey: .lastVersion)) ?? "" //Missing means a version before 0.3.1 saved this
         settingsBeforeOpening = (try? container.decodeIfPresent(Bool.self, forKey: .settingsBeforeOpening)) ?? defaults.settingsBeforeOpening
     }
 

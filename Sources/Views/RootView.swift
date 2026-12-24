@@ -24,6 +24,7 @@ struct RootView: View
                 {
                     SetupBanner()
                 }
+                if !state.sidebarVisible, let news = state.updateNews { UpdateStrip(news: news) }
                 //A wide screen is cut off instead of pushing the sidebar out
                 screen.frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).clipped()
             }
@@ -51,6 +52,11 @@ struct RootView: View
         .sheet(isPresented: loadWarningShown)
         {
             LoadWarningSheet()
+        }
+        .sheet(item: $state.shownNews) { UpdateSheet(news: $0).environmentObject(state) }
+        .alert(state.updateAnswer ?? "", isPresented: Binding(get: { state.updateAnswer != nil }, set: { if !$0 { state.updateAnswer = nil } }))
+        {
+            Button("OK") { state.updateAnswer = nil }
         }
         .modifier(PresetDialogs(state: state))
     }

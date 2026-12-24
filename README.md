@@ -150,7 +150,8 @@ The first build also builds the engine, which takes several minutes. After that 
 changes. It downloads [cmake](https://cmake.org) if you do not have it, and for Intel also MoltenVK and shaderc, and checks
 each one is the right file.
 
-`Tools/makedmg.sh` packs an app built with `--all-macs` as a disk image to share.
+`Tools/makedmg.sh` packs an app built with `--all-macs` as a disk image to share, and `Tools/releasenotes.sh`
+prints the text for its release page from `CHANGES.md`, which is also where the app gets what it says after an update.
 
 The build makes one app for both Apple silicon and Intel. It is signed ad hoc, which is enough to run it on your
 own Macs. If it reaches another Mac by AirDrop or a browser, the first opening goes as in "Get it".
@@ -211,6 +212,8 @@ real message box, answer a tool request on its sheet and quit in the middle of a
 `filetool` on its own answers the sheet for saving, changing and replacing files, with the same data
 folder. It leaves two small files in the Trash.
 `controls` and `presets` on their own check the chat settings and presets.
+`updates` on its own checks the box about new versions, with `LOCALISE_RELEASES` set to the address of
+`Tests/stub_releases.py`.
 `loading` on its own checks the panel for choosing a model by the keyboard, switching between
 models, and messages sent before their model is ready; its data folder comes from
 `Tests/stub_engine.py --make <folder> dies-loading`, and once more with `pictures`. The test
@@ -317,6 +320,8 @@ Localise goes online only for these:
 - **Hugging Face** (huggingface.co), for searches on Find models, lists of files, and downloads. For a model that
   lacks its picture file, My models also asks for the list of files of the place it came from. It does not
   ask about a model file you added yourself.
+- **GitHub** (github.com), when it opens and once a day, to see if there is a newer version. Nothing about you or your
+  chats is sent, though GitHub sees your internet address as any website does. The switch is in Settings, under About.
 - **Tools you add.** A tool gets what the model sends it, and one that uses the internet can pass that on. What
   a tool does is up to whoever made it.
 
