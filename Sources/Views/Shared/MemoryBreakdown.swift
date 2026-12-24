@@ -20,8 +20,8 @@ struct MemoryBreakdown: View
                 KeyValueRow(label: "Working memory", value: ByteText.string(estimate.overheadBytes))
                 pictures(shown: true)
                 Hairline().padding(.vertical, Theme.SPACE.xs)
-                let limit = budget.unified ? budget.gpuBytes : budget.ramLimitBytes
-                total("Needed", budget.unified ? estimate.gpuBytes : estimate.ramBytes, of: limit,
+                let pool = estimate.pool(budget)
+                total("Needed", pool.bytes, of: pool.limit,
                       colour: estimate.fitsByDesign ? Theme.good : Theme.colour(for: estimate.verdict))
             }
             else

@@ -25,6 +25,7 @@ struct PastRun: Codable, Equatable
     var speed: Double? //Tokens a second
     var replies = 0
     var failure: Failure?
+    var replying: Bool? //It opened, and failed while it was used
     var version = AppInfo.version
     var date = Date() //Of the press of Open, the same for all its tries
 
@@ -63,7 +64,6 @@ struct PastRun: Codable, Equatable
     func disproves(_ failed: PastRun) -> Bool
     {
         if failed.failure == .graphics { return usedGraphics }
-        if failed.failure == .slow { return false } //Only a better speed does
         return failed.asked <= asked && (usedGraphics == failed.usedGraphics || unified && usedGraphics)
     }
 }
@@ -147,7 +147,7 @@ struct PastRuns: Codable, Equatable
     {
         var run = PastRun(estimate)
         (run.cacheBytes, run.workingBytes) = (report.cacheBytes, report.workingBytes)
-        files[key]?.removeAll { $0.failure != nil && run.disproves($0) }
+        files[key]?.removeAll { $0.failure != nil && $0.failure != .slow && $0.replying != true && run.disproves($0) }
         if let index = files[key]?.firstIndex(where: { $0.failure == nil && $0.sameRun(run) })
         {
             let before = files[key]!.remove(at: index)
@@ -160,6 +160,7 @@ struct PastRuns: Codable, Equatable
     mutating func replied(_ estimate: LoadEstimate, tokens: Int, speed: Double, expected: Double?, opening: Date = Date(), key: String)
     {
         let made = PastRun(estimate)
+        if tokens > 0 { files[key]?.removeAll { $0.replying == true && made.disproves($0) } }
         guard tokens >= PastRun.WORTH_COUNTING, speed.isFinite, speed > 0,
               let index = files[key]?.firstIndex(where: { $0.failure == nil && $0.sameRun(made) }) else { return }
         var run = files[key]![index]
@@ -215,9 +216,11 @@ extension GGUFInfo
     {
         let failed = past + tried
         if !estimate.strategy.nothingOnCard, failed.contains(where: { $0.failure == .graphics }) { return true }
-        guard let least = failed.filter({ $0.stopsMemoryAsk && $0.way == estimate.way }).map({ Double($0.asked) }).min() else { return false }
+        //On Apple silicon the ways that use the graphics chip fill the same memory
+        func alike(_ run: PastRun) -> Bool { run.stopsMemoryAsk && (run.way == estimate.way || estimate.unified && run.usedGraphics && !estimate.strategy.nothingOnCard) }
+        guard let least = failed.filter(alike).map({ Double($0.asked) }).min() else { return false }
         //Only this press of Open gives a way up. What is remembered just asks for less
-        let tries = tried.filter { $0.stopsMemoryAsk && $0.way == estimate.way }.count
+        let tries = tried.filter(alike).count
         return tries > PastRun.LESS.count || Double(estimate.asked) > least * PastRun.LESS[max(tries, 1) - 1]
     }
 

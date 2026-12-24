@@ -56,6 +56,9 @@ enum FitNumbers
     static let SPARE_MOST_BYTES: UInt64 = 2 << 30
     static let POINTS_LEAST = 4 //A turn makes up to three. With these a reply can be made again and the last message changed without reading the chat again
     static let POINTS_MOST = 32 //The engine's own number
+    //On Apple silicon a model a little over the graphics chip's limit runs there with a few layers' work left to the processor. A guess until it is measured
+    static let SHARE_ON_APPLE = true
+    static let SHARED_LEAVES_BYTES: UInt64 = 4608 * MEGABYTE //For macOS and other apps. The processor's part is the file's own pages, which macOS can drop
     static let WIDE = 4096.0 //Working memory was measured on models up to this width
     static let CONTEXT_WORTH_HAVING = 4096 //Shorter than this, a model that thinks has no room left to answer
     static let SPLIT_EXPERTS_TEXT = "Runs on the processor. An expert model that shares its work with a graphics card like this one tends to stall, so Localise does not split it"
@@ -214,6 +217,7 @@ struct MemoryBudget: Equatable
 
     var ramLimitBytes: UInt64 { ramBytes / 100 * FitNumbers.RAM_SHARE_PERCENT }
     var processorOnly: Bool { !unified && gpuBytes == 0 }
+    var sharedLimitBytes: UInt64 { ramBytes > FitNumbers.SHARED_LEAVES_BYTES ? ramBytes - FitNumbers.SHARED_LEAVES_BYTES : 0 }
 }
 
 enum FitVerdict: String, Codable, Equatable
@@ -242,6 +246,7 @@ enum LoadStrategy: String, Codable, Equatable
     case processorPreferred
     case tiered
     case fromDisk
+    case mostlyOnChip
 
     var nothingOnCard: Bool { self == .processorOnly || self == .processorPreferred || self == .fromDisk }
 }
@@ -302,6 +307,12 @@ struct LoadEstimate: Equatable
     var fullyOnGPU: Bool { gpuLayers >= totalLayers }
     var isMixtureOfExperts: Bool { expertLayers > 0 }
 
+    //What it takes of the memory that every program shares, and the most it may
+    func pool(_ budget: MemoryBudget) -> (bytes: UInt64, limit: UInt64)
+    {
+        (ramBytes, strategy == .mostlyOnChip ? budget.sharedLimitBytes : budget.unified ? budget.gpuBytes : budget.ramLimitBytes)
+    }
+
     var headline: String
     {
         if verdict == .tooBig { return FitVerdict.tooBig.label }
@@ -319,6 +330,7 @@ struct LoadEstimate: Equatable
         case .processorPreferred: return figureSource.isEmpty ? FitNumbers.SPLIT_EXPERTS_TEXT : FitNumbers.PROCESSOR_PREFERRED_TEXT
         case .tiered: return "Every layer on the graphics card, with the most used experts beside them"
         case .fromDisk: return "Reads parts of the model from the SSD as it goes"
+        case .mostlyOnChip: return "Mostly on the graphics chip, the rest on the processor"
         }
     }
 
@@ -335,6 +347,8 @@ struct LoadEstimate: Equatable
         case .processorPreferred: return layoutName.isEmpty && !figureSource.isEmpty ? "processor only, the faster layout for this model here" : "processor only"
         case .tiered: return "\(totalLayers) layers and \(ByteText.string(tierBytes)) of experts on the graphics card"
         case .fromDisk: return "processor only, with \(ByteText.string(keptBytes)) of experts in memory and the others read from the SSD"
+        case .mostlyOnChip: return cpuExpertLayers > 0 ? "all \(totalLayers) layers on the graphics chip, but the experts of \(cpuExpertLayers) on the processor"
+                                                       : "\(gpuLayers) of \(totalLayers) layers on the graphics chip"
         }
     }
 }
@@ -532,7 +546,7 @@ enum FitCalculator
                 {
                     estimate.notes.append("A split like this is only a little faster than the processor alone. Where a smaller context would let every layer fit on the graphics card, that is several times faster.")
                 }
-            case .tiered, .fromDisk: break
+            case .tiered, .fromDisk, .mostlyOnChip: break
             case .processorOnly, .processorPreferred:
                 estimate.notes.append(budget.processorOnly ? "This Mac has no graphics card that the engine can use, so the model runs on the processor."
                                                            : "Nothing is on the graphics card, so the model runs on the processor.")
@@ -546,6 +560,29 @@ enum FitCalculator
     }
 
     //The model file is only ever read, so macOS never has to write any of it back to the SSD
+    //Everything on the graphics chip but the experts of the first layers, or the first layers of a model without experts
+    static func mostlyOnChip(info: GGUFInfo, contextLength: Int, budget: MemoryBudget, flashAttention: Bool, drafting: Bool) -> LoadEstimate
+    {
+        var apart = budget
+        (apart.unified, apart.gpuBytes) = (false, budget.gpuBytes - min(FitNumbers.HOST_OVERHEAD_BYTES, budget.gpuBytes))
+        let layout = layout(of: info)
+        let all = max(info.offloadableLayers, 1)
+        let experts = layout.totalExpertBytes > 0
+        var estimate = self.estimate(info: info, contextLength: contextLength, gpuLayers: all, budget: apart, flashAttention: flashAttention, drafting: drafting)
+        for left in 1..<max(all, 2)
+        {
+            estimate = self.estimate(info: info, contextLength: contextLength, gpuLayers: experts ? all : all - left, budget: apart,
+                                     cpuExpertLayers: experts ? left : 0, flashAttention: flashAttention, drafting: drafting)
+            if estimate.gpuBytes <= apart.gpuBytes { break }
+        }
+        let fits = estimate.gpuBytes <= apart.gpuBytes
+        (estimate.unified, estimate.strategy) = (true, .mostlyOnChip)
+        estimate.ramBytes += estimate.gpuBytes
+        estimate.verdict = fits && estimate.ramBytes <= budget.sharedLimitBytes ? .partlyOnCPU : .tooBig
+        estimate.notes = ["This model is a little bigger than what the graphics chip may use, so the processor does a small part of the work. It takes most of this Mac's memory, so close other big apps while you use it."]
+        return estimate
+    }
+
     //All the memory for the load, and the most of it that may hold experts
     static func diskRoom(_ budget: MemoryBudget) -> (limit: UInt64, most: UInt64)
     {
@@ -677,24 +714,24 @@ enum FitCalculator
     //What the plan leaves goes to saved points of the open chat first, then to the chats that are not open
     private static func share(_ estimate: inout LoadEstimate, info: GGUFInfo, budget: MemoryBudget)
     {
-        let limit = estimate.strategy == .fromDisk ? diskRoom(budget).limit : budget.unified ? budget.gpuBytes : budget.ramLimitBytes
+        let limit = estimate.strategy == .fromDisk ? diskRoom(budget).limit : estimate.pool(budget).limit
+        let tight = estimate.strategy == .fromDisk || estimate.strategy == .mostlyOnChip
         var room = estimate.verdict != .tooBig && limit > estimate.ramBytes ? limit - estimate.ramBytes : 0
         let point = CacheShape.point(info, contextLength: estimate.contextLength)
         if point > 0
         {
-            if savedBytes(info, contextLength: estimate.contextLength) == 0 { room -= min(room, point * UInt64(FitNumbers.POINTS_LEAST)) }
             let more = min(UInt64(FitNumbers.POINTS_MOST - FitNumbers.POINTS_LEAST), room / 2 / point)
             estimate.savedPoints = FitNumbers.POINTS_LEAST + Int(more)
             room -= more * point
         }
-        let spare = estimate.strategy == .fromDisk || room < FitNumbers.SPARE_LEAST_BYTES ? 0 : min(room, FitNumbers.SPARE_MOST_BYTES)
+        let spare = tight || room < FitNumbers.SPARE_LEAST_BYTES ? 0 : min(room, FitNumbers.SPARE_MOST_BYTES)
         estimate.spareBytes = spare / MemoryBudget.MEGABYTE * MemoryBudget.MEGABYTE
     }
 
-    //The points that every plan has room for. Not yet in the sums of the kinds whose plan was measured
+    //The points that every plan has room for
     static func savedBytes(_ info: GGUFInfo, contextLength: Int) -> UInt64
     {
-        FitNumbers.DISK_TRIED.contains(info.architecture) ? 0 : CacheShape.point(info, contextLength: contextLength) * UInt64(FitNumbers.POINTS_LEAST)
+        CacheShape.point(info, contextLength: contextLength) * UInt64(FitNumbers.POINTS_LEAST)
     }
 
     static func withheldChoice(info: GGUFInfo, budget: MemoryBudget, choices: LoadChoices) -> WithheldLayout?
@@ -976,6 +1013,17 @@ enum FitCalculator
         let canReadExperts = budget.unified && budget.readsExperts && info.isMixtureOfExperts && layout(of: info).totalExpertBytes > 0
         func disk(_ context: Int) -> LoadEstimate { allowed(fromDisk(info: info, contextLength: context, budget: budget, flashAttention: choices.flashAttention)) }
         let worthHaving = contexts.filter { $0 >= min(FitNumbers.CONTEXT_WORTH_HAVING, contexts[0]) }
+        let canShare = FitNumbers.SHARE_ON_APPLE && budget.unified && fixedExperts == nil
+        if canShare
+        {
+            //A few layers on the processor cost less than a very short chat
+            if let estimate = whole(contexts.filter { $0 >= min(DEFAULT_PREFERRED_CONTEXT, contexts[0]) }) { return estimate }
+            for context in worthHaving
+            {
+                let estimate = allowed(mostlyOnChip(info: info, contextLength: context, budget: budget, flashAttention: choices.flashAttention, drafting: choices.drafting))
+                if estimate.verdict != .tooBig { return reduced(estimate, why: "so the model fits in memory") }
+            }
+        }
         if let estimate = whole(canReadExperts ? worthHaving : contexts) { return estimate }
 
         if let inUse, let estimate = laidOut(inUse.layout) { return estimate }

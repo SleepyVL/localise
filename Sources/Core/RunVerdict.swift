@@ -135,6 +135,10 @@ struct RunOutlook: Equatable
         case .fromDisk:
             let held = Double(estimate.keptBytes) / Double(max(FitCalculator.layout(of: info).totalExpertBytes, 1))
             seconds = (shared + experts) / speed.memory + experts * (1 - min(held, 1)) * (FitNumbers.DISK_TRIED.contains(info.architecture) ? MISSED : MISSED_UNTRIED) / SSD
+        case .mostlyOnChip:
+            let count = Double(estimate.cpuExpertLayers > 0 ? estimate.cpuExpertLayers : estimate.totalLayers - estimate.gpuLayers)
+            let part = estimate.cpuExpertLayers > 0 ? experts * count / Double(max(estimate.expertLayers, 1)) : shared * count / Double(max(estimate.totalLayers, 1))
+            seconds = (shared + experts + part) / speed.memory + count * HANDOVER / 6 //In one memory nothing has to be copied
         //Splitting by layers is only a little faster than the processor alone
         case .splitLayers, .processorOnly, .processorPreferred, .expertsInMemory: seconds = (shared + experts) / speed.memory
         }
@@ -171,6 +175,7 @@ struct RunOutlook: Equatable
         case .splitLayers: return "\(estimate.gpuLayers) of its \(estimate.totalLayers) layers are on the graphics card and the processor does the rest."
         case .processorOnly, .processorPreferred: return "It runs on the processor."
         case .fromDisk: return "It is bigger than the memory this Mac can give it, so parts of it are read from the SSD as it goes."
+        case .mostlyOnChip: return "The graphics chip does most of the work and the processor the rest."
         case .tiered: return "The graphics card runs it, with its most used experts there and the others on the processor."
         }
     }

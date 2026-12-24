@@ -192,10 +192,11 @@ extension AppState
     //What to go on from after a failure, nil when it says nothing about the plan. A way chosen by hand is not second-guessed
     //own: memory that the failed engine still holds
     private func next(_ failure: PastRun.Failure?, estimate: LoadEstimate, info: GGUFInfo, id: String, message: String, log: String,
-                      own: UInt64 = 0, crowded: Bool = false, pressed: Date) -> (failed: FailedLoad, goesOn: Bool)?
+                      own: UInt64 = 0, crowded: Bool = false, replying: Bool = false, pressed: Date) -> (failed: FailedLoad, goesOn: Bool)?
     {
         guard let failure, modelSettings(id).layering == nil, estimate.verdict != .tooBig else { return nil }
-        let run = PastRun(estimate, failure: failure, date: pressed)
+        var run = PastRun(estimate, failure: failure, date: pressed)
+        run.replying = replying
         var failed = FailedLoad(kind: failure, message: message, log: log, tried: info.tried + [run], crowded: crowded, pressed: pressed)
         if failure == .memory, !run.needsTwo, let free = FreeMemory.bytes(), free + own < run.asked { failed.crowded = true }
         var known = info
@@ -373,7 +374,7 @@ extension AppState
         let failure = EngineFailure.kind(log: log)
         let next = info.flatMap
         {
-            self.next(failure, estimate: loaded.estimate, info: $0, id: model.id, message: EngineRecovery.CUT_SHORT, log: log, own: replied.memory().inUseBytes, pressed: loaded.pressed)
+            self.next(failure, estimate: loaded.estimate, info: $0, id: model.id, message: EngineRecovery.CUT_SHORT, log: log, own: replied.memory().inUseBytes, replying: true, pressed: loaded.pressed)
         }
         if step == .reload
         {
@@ -591,7 +592,7 @@ extension AppState
                     self.endReplyAfterEngineDied()
                     var reason = process.ending(whileLoading: false) ?? "The engine stopped unexpectedly."
                     let log = process.tail(60)
-                    self.remember(self.next(EngineFailure.kind(log: log), estimate: planned, info: known, id: model.id, message: reason, log: log, pressed: pressed)?.failed, key: key)
+                    self.remember(self.next(EngineFailure.kind(log: log), estimate: planned, info: known, id: model.id, message: reason, log: log, replying: true, pressed: pressed)?.failed, key: key)
                     var later = known
                     (later.past, later.tried) = (self.pastRuns.runs(key), [])
                     let then = self.plan(info: later, id: model.id)
@@ -784,12 +785,12 @@ extension AppState
         let process = engineMemory.inUseBytes
         if budget.unified || budget.processorOnly
         {
-            let limit = budget.unified ? budget.gpuBytes : budget.ramLimitBytes
+            let pool = loaded.estimate.pool(budget)
             let bytes = max(process, report.cardBytes + report.hostBytes)
             //macOS does not count parts of a file held in memory as the engine's own
-            if loaded.estimate.strategy == .fromDisk { return MemoryUse(bytes: loaded.estimate.gpuBytes, limit: limit, onCard: false, estimated: true) }
-            if bytes > 0 { return MemoryUse(bytes: bytes, limit: limit, onCard: false, estimated: false) }
-            return MemoryUse(bytes: budget.unified ? loaded.estimate.gpuBytes : loaded.estimate.ramBytes, limit: limit, onCard: false, estimated: true)
+            if [.fromDisk, .mostlyOnChip].contains(loaded.estimate.strategy) { return MemoryUse(bytes: pool.bytes, limit: pool.limit, onCard: false, estimated: true) }
+            if bytes > 0 { return MemoryUse(bytes: bytes, limit: pool.limit, onCard: false, estimated: false) }
+            return MemoryUse(bytes: pool.bytes, limit: pool.limit, onCard: false, estimated: true)
         }
         if report.cardBytes > 0 { return MemoryUse(bytes: report.cardBytes, limit: budget.gpuBytes, onCard: true, estimated: false) }
         if loaded.estimate.gpuBytes > 0 { return MemoryUse(bytes: loaded.estimate.gpuBytes, limit: budget.gpuBytes, onCard: true, estimated: true) }

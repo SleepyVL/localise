@@ -31,7 +31,7 @@ enum SizeAdvice
             parts.append("Opened anyway, it would read the whole file from the SSD for every word: \(seconds < 10 ? "\(max(Int(seconds.rounded()), 1))" : "\(Int((seconds / 5).rounded()) * 5)") seconds a word or more.")
         }
         else if readsAll, shown.strategy != .fromDisk { parts.append("Opened anyway, it would wait for the SSD at every word, and a reply could take many minutes.") }
-        else if !readsAll, budget.unified, shown.strategy != .fromDisk { parts.append("Opened anyway, it would leave too little memory for macOS and your other apps, so the whole Mac could slow down.") }
+        else if !readsAll, shown.strategy != .fromDisk { parts.append("Opened anyway, it would leave too little memory for macOS and your other apps, so the whole Mac could slow down.") }
         let (room, plain) = largestFile(info: info, budget: budget)
         let share = Double(room) / Double(max(info.weightBytes, 1))
         let small = ByteText.string(room)
@@ -49,18 +49,23 @@ enum SizeAdvice
     static func largestFile(info: GGUFInfo, budget: MemoryBudget) -> (any: UInt64, whole: UInt64)
     {
         let context = FitNumbers.CONTEXT_WORTH_HAVING
-        let disk = budget.unified && budget.readsExperts && info.isMixtureOfExperts
         let limit = budget.unified ? budget.gpuBytes : budget.ramLimitBytes
         let rest = CacheShape.bytes(info, contextLength: context) + FitCalculator.workingBytes(info, contextLength: context, flashAttention: budget.unified, rule: budget.workingRule)
             + FitCalculator.savedBytes(info, contextLength: context) + FitNumbers.HOST_OVERHEAD_BYTES + budget.setAsideBytes
         let room = Double(limit > rest ? limit - rest : 0)
-        guard disk else { return (UInt64(room), UInt64(room)) }
-        //Only the shared part and some of the experts have to be in memory, so try sizes until one just runs
+        guard budget.unified else { return (UInt64(room), UInt64(room)) }
+        //Not all of it has to be on the chip, or even in memory, so try sizes until one just runs
+        let disk = budget.readsExperts && info.isMixtureOfExperts
+        func fits(_ smaller: GGUFInfo) -> Bool
+        {
+            disk && FitCalculator.fromDisk(info: smaller, contextLength: context, budget: budget, flashAttention: true).verdict != .tooBig
+                || FitNumbers.SHARE_ON_APPLE && FitCalculator.mostlyOnChip(info: smaller, contextLength: context, budget: budget, flashAttention: true, drafting: false).verdict != .tooBig
+        }
         var (runs, fails) = (0.0, 1.0)
         for _ in 0..<12
         {
             let middle = (runs + fails) / 2
-            if FitCalculator.fromDisk(info: scaled(info, by: middle), contextLength: context, budget: budget, flashAttention: true).verdict == .tooBig { fails = middle } else { runs = middle }
+            if fits(scaled(info, by: middle)) { runs = middle } else { fails = middle }
         }
         return (max(UInt64(room), UInt64(runs * Double(info.weightBytes))), UInt64(room))
     }

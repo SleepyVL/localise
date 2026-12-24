@@ -604,7 +604,7 @@ enum EngineArguments
         var keptBytes: UInt64 = 0 //Experts to hold in memory, reading the others from the SSD
         var readingStep: Int?
         var avoidsGraphics = false //Not even for reading prompts
-        var tooBig = false //Opened anyway
+        var staysInFile = false //Not copied out of the file, so that macOS can drop its pages
         var promptCacheBytes: UInt64? //Room for chats that are not open, nil for the engine's own choice
         var savedPoints: Int?
     }
@@ -618,7 +618,7 @@ enum EngineArguments
     {
         (options.promptCacheBytes, options.savedPoints) = (estimate.spareBytes, estimate.savedPoints)
         options.avoidsGraphics = estimate.avoidsGraphics
-        options.tooBig = estimate.verdict == .tooBig && estimate.strategy.nothingOnCard
+        options.staysInFile = estimate.verdict == .tooBig && estimate.strategy.nothingOnCard || estimate.strategy == .mostlyOnChip
         if estimate.strategy == .fromDisk { (options.keptBytes, options.readingStep) = (estimate.keptBytes, estimate.readingStep) }
         guard let layout = estimate.layering else { return }
         options.layoutArgs = layout.arguments(tierBytes: estimate.tierBytes)
@@ -711,7 +711,7 @@ enum EngineArguments
             if capabilities.supports("--no-repack") { args += ["--no-repack"] }
             if let step = options.readingStep, !engineSets(READING_STEP) { args += [READING_STEP, String(step)] }
         }
-        else if options.tooBig, capabilities.supports("--no-repack"), !engineSets("--no-repack") { args += ["--no-repack"] }
+        else if options.staysInFile, capabilities.supports("--no-repack"), !engineSets("--no-repack") { args += ["--no-repack"] }
 
         if let room = options.promptCacheBytes, capabilities.flags.contains(PROMPT_CACHE), !engineSets(PROMPT_CACHE)
         {

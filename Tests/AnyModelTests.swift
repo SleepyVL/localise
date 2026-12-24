@@ -17,6 +17,7 @@ private func arguments(_ info: GGUFInfo, _ mac: MadeUpMac) throws -> String
     let (engine, known) = try mac.engine()
     let made = try plan(info, mac)
     var options = EngineArguments.Options(modelPath: "/m.gguf", port: 1, contextLength: made.contextLength, gpuLayers: made.gpuLayers)
+    (options.cpuExpertLayers, options.blockCount) = (made.cpuExpertLayers, info.blockCount)
     EngineArguments.follow(made, options: &options)
     if let draft = engine.draft(for: info) { (options.draftType, options.draftArgs) = (draft.type, draft.args ?? []) }
     else { EngineArguments.draftFromDisk(info, options: &options) }
@@ -42,13 +43,14 @@ private func judge(_ model: MadeUpModel, _ plan: LoadEstimate, _ mac: MadeUpMac,
         let kept = plan.strategy == .fromDisk ? info.sharedRead + plan.keptBytes : info.weightBytes - (budget.unified ? 0 : plan.gpuWeightsBytes)
         let cache = model.cacheBytes(plan.contextLength, step: plan.readingStep ?? 512)
         let needs = kept + (budget.unified || plan.strategy.nothingOnCard ? cache : 0) + working + FitNumbers.HOST_OVERHEAD_BYTES
-        let limit = mac.gigabytes * GB / 100 * 78
+        let limit = plan.strategy == .mostlyOnChip ? mac.gigabytes * GB - 4 * GB : mac.gigabytes * GB / 100 * 78
         if needs > limit { words.append("WOULD SWAP: needs \(ByteText.string(needs))") }
         if !budget.unified, plan.strategy == .allOnCard, onCard > (mac.cards.last?.memoryBytes ?? 0) - 700 * MB { words.append("OVERFILLS THE CARD") }
     }
     let card = mac.cards.first { !$0.unified }.map { $0.memoryBytes - 1026 * MB } ?? 0
     let whole = mac.intel ? onCard < card : real(4096) < mac.cards[0].memoryBytes
-    if whole, plan.strategy != .allOnCard { words.append("MISSED: all of it fits on the graphics chip") }
+    //Sharing a little is preferred to a chat under 8,192 tokens
+    if whole, plan.strategy != .allOnCard, plan.strategy != .mostlyOnChip || FitCalculator.estimate(info: info, contextLength: 8192, gpuLayers: 999, budget: budget).verdict != .tooBig { words.append("MISSED: all of it fits on the graphics chip") }
     if whole, plan.strategy == .allOnCard, plan.contextLength < min(16384, model.trained), mac.intel ? onCard + model.cacheBytes(16384) < card : real(16384) < mac.cards[0].memoryBytes
     {
         words.append("SHORT: 16,384 would fit")
@@ -82,24 +84,25 @@ func runAnyModelTests()
 {
     test("Any model: Qwen4 35B A3B keeps the plan that was measured, on a 16 GB Mac with Apple silicon and on the 2019 MacBook Pro")
     {
+        //Measured before the 4 saved points of the open chat (251 MiB) were in the sums. They took 216 MiB of experts at 16,384 and 251 at 32,768
         let info = try realModel(as: "qwen4exp")
         let air = MadeUpMac(name: "", gigabytes: 16, chip: "Apple M4", cards: [GraphicsCard(name: "Apple M4", memoryBytes: 12 * GB, unified: true, lowPower: false)])
-        for (context, wanted) in [(nil, "fromDisk partlyOnCPU 16384 layers 0 step 2048 MiB 9033 1312 1088 11433 11433 6553"),
-                                  (4096, "fromDisk partlyOnCPU 4096 layers 0 step 2048 MiB 9033 328 848 10209 10209 6553"),
-                                  (8192, "fromDisk partlyOnCPU 8192 layers 0 step 2048 MiB 9033 656 928 10617 10617 6553"),
-                                  (32768, "fromDisk partlyOnCPU 32768 layers 0 step 2048 MiB 7436 2624 1408 11468 11468 4956")] as [(Int?, String)]
+        for (context, wanted) in [(nil, "fromDisk partlyOnCPU 16384 layers 0 step 2048 MiB 8817 1312 1339 11468 11468 6337"),
+                                  (4096, "fromDisk partlyOnCPU 4096 layers 0 step 2048 MiB 9033 328 1099 10460 10460 6553"),
+                                  (8192, "fromDisk partlyOnCPU 8192 layers 0 step 2048 MiB 9033 656 1179 10868 10868 6553"),
+                                  (32768, "fromDisk partlyOnCPU 32768 layers 0 step 2048 MiB 7185 2624 1659 11468 11468 4705")] as [(Int?, String)]
         {
             expectEqual(short(try plan(info, air, context: context)), wanted, "Air at \(context ?? 0)")
         }
         expectEqual(try plan(info, air, context: 65536).verdict, .tooBig)
-        expectEqual(try arguments(info, air), "--model /m.gguf --host 127.0.0.1 --port 1 --ctx-size 16384 --n-gpu-layers 0 --moe-disk-mib 6553 --no-repack --ubatch-size 2048 --cache-ram 0 --ctx-checkpoints 4"
+        expectEqual(try arguments(info, air), "--model /m.gguf --host 127.0.0.1 --port 1 --ctx-size 16384 --n-gpu-layers 0 --moe-disk-mib 6337 --no-repack --ubatch-size 2048 --cache-ram 0 --ctx-checkpoints 4"
                     + " --spec-type draft-mtp --spec-draft-n-vocab 100000 --spec-draft-n-max 2 --spec-draft-p-min 0.8 --parallel 1")
         expectEqual(try arguments(info, .intel(64, card: 8)), "--model /m.gguf --host 127.0.0.1 --port 1 --ctx-size 16384 --device none --gpu-layers 0 --spec-type draft-mtp --parallel 1 --flash-attn off --cache-ram 0")
-        for (context, wanted) in [(nil, "processorPreferred partlyOnCPU 16384 layers 0 step 0 MiB 33555 463 1245 0 35263 0"),
-                                  (8192, "processorPreferred partlyOnCPU 8192 layers 0 step 0 MiB 33555 263 867 0 34685 0"),
-                                  (32768, "processorPreferred partlyOnCPU 32768 layers 0 step 0 MiB 33555 863 1803 0 36221 0"),
-                                  (65536, "processorPreferred partlyOnCPU 65536 layers 0 step 0 MiB 33555 1663 2925 0 38143 0"),
-                                  (131072, "processorPreferred partlyOnCPU 131072 layers 0 step 0 MiB 33555 3263 6301 0 43119 0")] as [(Int?, String)]
+        for (context, wanted) in [(nil, "processorPreferred partlyOnCPU 16384 layers 0 step 0 MiB 33555 463 1496 0 35514 0"),
+                                  (8192, "processorPreferred partlyOnCPU 8192 layers 0 step 0 MiB 33555 263 1118 0 34936 0"),
+                                  (32768, "processorPreferred partlyOnCPU 32768 layers 0 step 0 MiB 33555 863 2054 0 36472 0"),
+                                  (65536, "processorPreferred partlyOnCPU 65536 layers 0 step 0 MiB 33555 1663 3176 0 38394 0"),
+                                  (131072, "processorPreferred partlyOnCPU 131072 layers 0 step 0 MiB 33555 3263 6552 0 43370 0")] as [(Int?, String)]
         {
             let made = try plan(info, .intel(64, card: 8), context: context)
             expectEqual(short(made), wanted, "Pro at \(context ?? 0)")
@@ -332,6 +335,48 @@ func runAnyModelTests()
         expectEqual(short(try plan(qwen, air)), short(made))
     }
 
+    test("Any model: an error at the first reply adds up over openings, though the model opens each time")
+    {
+        for (mac, failure) in [(MadeUpMac.apple("Apple M4", 16), PastRun.Failure.graphics), (.intel(64, card: 8), .graphics), (.intel(64, card: 8), .memory)]
+        {
+            var info = try MadeUpModel.lfm8.info()
+            let first = try plan(info, mac)
+            var runs = PastRuns()
+            for opening in 0..<2
+            {
+                runs.opened(first, report: EngineLogReport(), key: "a")
+                info.past = runs.runs("a")
+                expectEqual(short(try plan(info, mac)), short(first), "opening \(opening)")
+                var failed = PastRun(first, failure: failure, date: Date().addingTimeInterval(Double(opening)))
+                failed.replying = true
+                runs.failed(failed, key: "a")
+            }
+            info.past = runs.runs("a")
+            let next = try plan(info, mac)
+            expect(next.verdict != .tooBig && (failure == .graphics ? next.strategy.nothingOnCard : next.asked < first.asked || next.way != first.way), "\(next.way) \(next.contextLength)")
+            runs.replied(first, tokens: 3, speed: 20, expected: 20, key: "a")
+            expect(runs.runs("a").allSatisfy { $0.failure == nil }, "a finished reply clears it")
+        }
+    }
+
+    test("Any model: a little over the graphics chip's limit, most of it stays on the chip")
+    {
+        let mac = MadeUpMac.apple("Apple M5 Pro", 24)
+        let budget = try mac.budget()
+        for model in [MadeUpModel.glmFlash, .qwen27]
+        {
+            let info = try model.info()
+            let made = try plan(info, mac)
+            expectEqual(made.strategy, .mostlyOnChip, model.name)
+            expect(made.gpuBytes <= budget.gpuBytes && made.ramBytes <= budget.sharedLimitBytes, "\(made.gpuBytes / MB) \(made.ramBytes / MB)")
+            let words = try arguments(info, mac)
+            expect(words.contains("--no-repack") && words.contains("--cache-ram 0") && !words.contains("--moe-disk-mib"), words)
+            expect(words.contains(info.isMixtureOfExperts ? "--n-cpu-moe \(made.cpuExpertLayers)" : "--n-gpu-layers \(made.gpuLayers)"), words)
+            expect(made.cpuExpertLayers < info.blockCount / 2 && made.gpuLayers > info.blockCount / 2, made.placement)
+        }
+        expectEqual(try plan(try MadeUpModel.glmFlash.info(), .apple("Apple M4", 16)).strategy, .fromDisk, "not when it does not fit in memory")
+    }
+
     test("Any model: speeds seen here are shown, and a card that is too full is noticed")
     {
         var info = try MadeUpModel.lfm8.info()
@@ -416,7 +461,7 @@ func runAnyModelTests()
                 let point = CacheShape.point(info, contextLength: made.contextLength)
                 let words = try arguments(info, mac)
                 expect(words.contains("--cache-ram \(mac.intel ? 0 : made.spareBytes / MB)"), "\(name): \(words)")
-                if made.strategy == .fromDisk || made.verdict == .tooBig { expectEqual(made.spareBytes, 0, name) }
+                if [.fromDisk, .mostlyOnChip].contains(made.strategy) || made.verdict == .tooBig { expectEqual(made.spareBytes, 0, name) }
                 expect(made.spareBytes <= 2 * GB)
                 expectEqual(made.savedPoints == nil, point == 0, name)
                 let points = made.savedPoints ?? 0
@@ -427,7 +472,7 @@ func runAnyModelTests()
                 }
                 guard made.verdict != .tooBig else { continue }
                 let more = UInt64(max(points - FitNumbers.POINTS_LEAST, 0)) * point
-                let limit = made.strategy == .fromDisk ? FitCalculator.diskRoom(budget).limit : budget.unified ? budget.gpuBytes : budget.ramLimitBytes
+                let limit = made.strategy == .fromDisk ? FitCalculator.diskRoom(budget).limit : made.pool(budget).limit
                 expect(made.ramBytes + more + made.spareBytes <= limit, "\(name): \(made.ramBytes / MB) + \(more / MB) + \(made.spareBytes / MB) of \(limit / MB)")
             }
         }
@@ -448,7 +493,7 @@ func runAnyModelTests()
                 var info = try GGUF.read(url: URL(fileURLWithPath: folder + "/" + file))
                 (info.shortBy, info.fileBytes) = (0, info.layout?.totalBytes ?? 0)
                 print("\(file): \(ByteText.string(info.weightBytes)), experts \(ByteText.string(info.layout?.totalExpertBytes ?? 0)), chat at 16,384 \(CacheShape.bytes(info, contextLength: 16384) / MB) MiB")
-                for mac in MadeUpMac.all { print("   ", mac.name, short(try plan(info, mac))) }
+                for mac in MadeUpMac.all { print("   ", mac.name, short(try plan(info, mac)), try arguments(info, mac)) }
             }
         }
     }
