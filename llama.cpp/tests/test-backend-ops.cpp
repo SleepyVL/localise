@@ -13193,6 +13193,11 @@ static const ggml_type other_types[] = {
 // Test cases for evaluation: should try to cover edge cases while using small input sizes to keep the runtime low
 static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
     std::vector<std::unique_ptr<test_case>> test_cases;
+    //Numbers of experts that the quick way for long prompts has no kernel or no room for
+    for (int n_used : { 3, 7, 12 }) {
+        test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_0, GGML_TYPE_F32, 16, n_used, false, 64, 40, 256));
+    }
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_0, GGML_TYPE_F32, 1024, 16, false, 32, 40, 64));
     std::default_random_engine rng(0);
 
     // unary ops

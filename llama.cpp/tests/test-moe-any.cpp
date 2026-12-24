@@ -483,6 +483,7 @@ static result run(const std::string & path, size_t kept, bool draft, int n_threa
     cparams.n_outputs_max   = 64;
     cparams.n_threads       = cparams.n_threads_batch = n_threads;
     cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+    cparams.op_offload       = false; //A graphics card would do the long prompts in the ordinary way, and it rounds differently
     cparams.moe_tier_size    = tier_size;
     cparams.moe_tier_threads = n_threads;
     llama_context * ctx = llama_init_from_model(model, cparams);
