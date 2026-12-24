@@ -374,6 +374,14 @@ static void queue(ggml_moe_disk * disk, const std::vector<disk_piece> & pieces, 
     }
 }
 
+//Not so after a reply that was stopped half way. An expert left out of the turns would be left out of the sum
+static bool same_experts(const disk_layer * layer, const int64_t * rows)
+{
+    const int32_t n_expert = (int32_t) layer->held.size();
+    return std::count_if(rows, rows + n_expert, [](int64_t n) { return n > 0; }) == (ptrdiff_t) layer->turn.size() &&
+        std::all_of(layer->turn.begin(), layer->turn.end(), [&](int32_t i) { return rows[i] > 0; });
+}
+
 void ggml_moe_disk_want(ggml_moe_disk_tensor * tensor, const int64_t * rows, int64_t n_rows)
 {
     disk_layer    * layer = tensor->layer;
@@ -383,7 +391,10 @@ void ggml_moe_disk_want(ggml_moe_disk_tensor * tensor, const int64_t * rows, int
     if (layer->ready & bit)
     {
         layer->ready &= ~bit;
-        return;
+        if (same_experts(layer, rows))
+        {
+            return;
+        }
     }
     layer->ready = ((1u << layer->tensors.size()) - 1) & ~bit;
 
