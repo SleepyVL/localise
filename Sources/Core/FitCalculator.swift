@@ -317,8 +317,9 @@ struct LoadEstimate: Equatable
     //What the graphics chip uses cannot be dropped, so a model that fits can still push everything else out
     func crowdedNote(free: UInt64?, budget: MemoryBudget) -> String?
     {
-        guard verdict != .tooBig, let free, free < pool(budget).bytes else { return nil }
-        return "Other apps are using memory that this model needs. Closing some of them first will help."
+        //The SSD mode fills its limit on purpose and gives memory back
+        guard verdict != .tooBig, strategy != .fromDisk, let free, free < pool(budget).bytes else { return nil }
+        return "Less memory is free than this model needs. Closing other apps first may help."
     }
 
     var headline: String

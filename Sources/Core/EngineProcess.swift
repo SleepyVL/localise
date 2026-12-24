@@ -84,7 +84,8 @@ struct EngineLogReport: Equatable
     var totalLayers: Int?
     var buffers: [String: UInt64] = [:]
     var flashAttention: Bool?
-    var draftingRefused = false //It goes on without the model's draft layers
+    var draftingRefused = false //The model's draft layers cannot be used
+    var draftingMissing = false //They could not be started, for whatever reason
     var problems: [String] = []
     var pictureFileBytes: UInt64 = 0
     private var contexts = 0
@@ -113,7 +114,8 @@ struct EngineLogReport: Equatable
             sharesCompute = false
         }
         else if line.contains("sharing the compute buffers of the parent context") { sharesCompute = true }
-        else if line.contains("drafting: off") || line.contains("no drafting, the model runs") { draftingRefused = true }
+        else if line.contains("drafting: off") { draftingRefused = true }
+        else if line.contains("no drafting, the model runs") { draftingMissing = true }
 
         if let range = line.range(of: "offloaded "), line.contains("layers to GPU")
         {

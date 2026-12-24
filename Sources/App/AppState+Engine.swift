@@ -60,7 +60,8 @@ enum DraftingState: Equatable
     case engineLacksIt //This build of the engine does not list the option
     case on
     case off
-    case refused //The engine opened the model and went on without it
+    case refused //The engine cannot use this file's draft layers
+    case notStarted //The engine opened the model but went on without it
 }
 
 struct LoadFailure: Equatable
@@ -235,7 +236,7 @@ extension AppState
     func drafting(for model: LocalModel) -> DraftingState
     {
         guard let info = model.info else { return .notOffered }
-        if engineReport.draftingRefused, let loaded = loadedModel, loaded.modelID == model.id, loaded.options?.draftType != nil, modelSettings(model.id).drafting != false { return .refused }
+        if engineReport.draftingRefused || engineReport.draftingMissing, let loaded = loadedModel, loaded.modelID == model.id, loaded.options?.draftType != nil, modelSettings(model.id).drafting != false { return engineReport.draftingRefused ? .refused : .notStarted }
         if let other = plan(info: remembering(info, id: model.id), id: model.id).companion
         {
             if other.engine.draft(for: info) == nil { return .notOffered }
