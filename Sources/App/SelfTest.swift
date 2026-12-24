@@ -29,6 +29,7 @@ enum SelfTest
             return 2
         }
         let state = AppState()
+        state.ignoreOtherApps() //Nobody is there to answer
         switch command
         {
         case "search": await search(state, query: arguments.dropFirst().joined(separator: " "))

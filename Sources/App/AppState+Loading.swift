@@ -78,10 +78,10 @@ extension AppState
     }
 
     //Every load button and menu item comes through here
-    func begin(_ model: LocalModel, force: Bool = false)
+    func begin(_ model: LocalModel, force: Bool = false, thoughShort: Bool = false)
     {
         closePicker()
-        Task { await load(model, force: force) }
+        Task { await load(model, force: force, thoughShort: thoughShort) }
     }
 
     //The last one asked for, or the last one used when the app opens
@@ -99,8 +99,8 @@ extension AppState
 
     func confirmLoad()
     {
-        guard case .needsConfirmation(let id, _) = loadState, let model = models.first(where: { $0.id == id }) else { return }
-        begin(model, force: true)
+        guard case .needsConfirmation(let id, _, let short) = loadState, let model = models.first(where: { $0.id == id }) else { return }
+        begin(model, force: short == nil, thoughShort: short != nil)
     }
 
     //A model that was already loaded stays loaded

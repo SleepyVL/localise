@@ -172,6 +172,8 @@ enum Snapshot
             let estimate = FitCalculator.estimate(info: info, contextLength: 32768, gpuLayers: info.offloadableLayers, budget: state.budget)
             state.loadState = .needsConfirmation(modelID: model.id, estimate: estimate)
             await save(overlay(state, LoadWarningSheet()), folder, "load-warning", window: window)
+            state.loadState = .needsConfirmation(modelID: model.id, estimate: estimate, short: MemoryShortage(needed: 18_800_000_000, free: 9_100_000_000))
+            await save(overlay(state, LoadWarningSheet()), folder, "load-short", window: window)
         }
         state.loadState = .unloaded
         state.shutDown()

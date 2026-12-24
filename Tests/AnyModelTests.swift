@@ -446,6 +446,50 @@ func runAnyModelTests()
         expectEqual(report.draftingRefused, true)
     }
 
+    test("Any model: asks before opening when other apps hold much of the memory it needs")
+    {
+        let mac = MadeUpMac.apple("Apple M5 Pro", 24)
+        let made = try plan(try MadeUpModel.lfm24.info(), mac)
+        let needed = made.ramBytes
+        expect(made.verdict != .tooBig && needed > 8 * GB, "\(needed / MB)")
+        expectEqual(made.shortage(free: needed - 8 * GB), MemoryShortage(needed: needed, free: needed - 8 * GB))
+        expect(made.shortage(free: needed) == nil && made.shortage(free: nil) == nil)
+        expect(made.shortage(free: needed - MemoryShortage.MARGIN) == nil, "a little is found by macOS itself")
+        expect(made.shortage(free: needed - MemoryShortage.MARGIN - 1) != nil)
+        let disk = try plan(try MadeUpModel.glmFlash.info(), mac)
+        expect(disk.strategy == .fromDisk && disk.shortage(free: 0) == nil, "it gives memory back when others need it")
+        let big = try plan(try MadeUpModel.llama70.info(), .apple("Apple M4", 16))
+        expect(big.verdict == .tooBig && big.shortage(free: 0) == nil, "that question comes first")
+
+        //On a card of its own only the normal memory counts
+        let card = try plan(try MadeUpModel.lfm8.info(), .intel(64, card: 8))
+        expect(card.strategy == .allOnCard && card.gpuBytes > card.ramBytes, "\(card.gpuBytes / MB) \(card.ramBytes / MB)")
+        expect(card.shortage(free: card.ramBytes) == nil)
+        let processor = try plan(try MadeUpModel.llama70.info(), .intel(64, card: 8))
+        expect(processor.verdict != .tooBig && processor.shortage(free: 4 * GB)?.needed == processor.ramBytes, processor.way)
+    }
+
+    test("Any model: the question says how much is needed, how much is free and what helps")
+    {
+        var short = MemoryShortage(needed: 18_800_000_000, free: 9_100_000_000)
+        expectEqual(short.words(name: "Qwen3.8 27B"), "Qwen3.8 27B needs about 18.8 GB of this Mac's memory, and about 9.1 GB is free right now.")
+        short.closing = "LFM2 8B"
+        expect(short.words(name: "Qwen3.8 27B").hasSuffix("about 9.1 GB will be free once LFM2 8B is closed."), short.words(name: "Qwen3.8 27B"))
+        short.closing = "Qwen3.8 27B"
+        expect(short.words(name: "Qwen3.8 27B").hasSuffix("once the copy open now is closed."), short.words(name: "Qwen3.8 27B"))
+        expect(MemoryShortage.ADVICE.contains("Closing other apps") && MemoryShortage.ADVICE.contains("slow down"))
+    }
+
+    test("Any model: what closing the model in use gives back")
+    {
+        //The graphics chip holds the file while the model is used, and lets go of it after a few minutes
+        expectEqual(FreeMemory.givenBack(plan: 14 * GB, footprint: 2 * GB, wired: 16 * GB), 14 * GB)
+        expectEqual(FreeMemory.givenBack(plan: 14 * GB, footprint: 2 * GB, wired: 3 * GB), 5 * GB)
+        expectEqual(FreeMemory.givenBack(plan: 14 * GB, footprint: 2 * GB, wired: 0), 2 * GB)
+        let read = FreeMemory.read()
+        expect(read.map { $0.wired > 0 && $0.free + $0.wired < ProcessInfo.processInfo.physicalMemory } == true)
+    }
+
     test("Any model: speeds seen here are shown, and a card that is too full is noticed")
     {
         var info = try MadeUpModel.lfm8.info()

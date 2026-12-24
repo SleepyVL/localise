@@ -48,7 +48,7 @@ struct FailedLoad
 enum LoadState: Equatable
 {
     case unloaded
-    case needsConfirmation(modelID: String, estimate: LoadEstimate)
+    case needsConfirmation(modelID: String, estimate: LoadEstimate, short: MemoryShortage? = nil) //short: it fits, but other apps have the memory
     case loading(modelID: String, progress: Double)
     case loaded(LoadedModel)
     case failed(String)
@@ -175,12 +175,40 @@ extension AppState
         return result
     }
 
-    //Said before opening. What the model in use now takes comes free first
+    //For the self-tests, so that no question comes up about memory that other apps hold
+    func ignoreOtherApps()
+    {
+        freeMemory = { FreeMemory.Reading(free: ProcessInfo.processInfo.physicalMemory, wired: 0) }
+    }
+
+    //Said before opening
     func crowdedNote(for model: LocalModel, estimate: LoadEstimate) -> String?
     {
         guard loadedModel?.modelID != model.id else { return nil }
-        let own = loadedModel.map { $0.estimate.pool($0.estimate.budget(main: budget)).bytes } ?? 0
-        return estimate.crowdedNote(free: FreeMemory.bytes().map { $0 + own }, budget: estimate.budget(main: budget))
+        return estimate.crowdedNote(free: freeOnceClosed(), budget: estimate.budget(main: budget))
+    }
+
+    //The model in use now is closed first, so what it gives back counts
+    private func freeOnceClosed() -> UInt64?
+    {
+        guard let now = freeMemory() else { return nil }
+        guard let process, process.isRunning else { return now.free }
+        let held = (loadedModel ?? askedOver)?.estimate
+        let onChip = held.map { $0.unified && !$0.strategy.nothingOnCard } ?? budget.unified
+        return now.free + FreeMemory.givenBack(plan: held?.ramBytes ?? .max, footprint: process.memory().footprintBytes, wired: onChip ? now.wired : 0)
+    }
+
+    private func shortage(_ estimate: LoadEstimate) async -> MemoryShortage?
+    {
+        //An engine that was only just closed may still hold its memory
+        let deadline = Date().addingTimeInterval(3)
+        while closingProcess?.isRunning == true, estimate.shortage(free: freeOnceClosed()) != nil, Date() < deadline
+        {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        var short = estimate.shortage(free: freeOnceClosed())
+        short?.closing = loadedModel.map { name(of: $0) }
+        return short
     }
 
     func forgetFailures(_ id: String)
@@ -419,10 +447,11 @@ extension AppState
         }
     }
 
-    //Asks first if the load will not fit, unless forced
+    //Asks first if the load will not fit, unless forced, or if other apps have the memory
+    //thoughShort: the answer to that second question, which is no reason to forget what failed before
     //again: restart after a failure, exactly as it was. blind: why the picture file failed, so load without it
     //after: a failure that has been noted, so the plan is another one now
-    func load(_ model: LocalModel, force: Bool = false, again: LoadedModel? = nil, blind: String? = nil, after: FailedLoad? = nil) async
+    func load(_ model: LocalModel, force: Bool = false, thoughShort: Bool = false, again: LoadedModel? = nil, blind: String? = nil, after: FailedLoad? = nil) async
     {
         lastFailure = nil
         planNotice = nil
@@ -501,6 +530,14 @@ extension AppState
             else { ask(about: model, estimate: estimate) }
             return
         }
+        let asksWhenShort = !force && !thoughShort && after == nil
+        let first = estimate
+        if asksWhenShort
+        {
+            let short = await shortage(estimate)
+            guard asked == loadNumber else { return }
+            if let short { return ask(about: model, estimate: estimate, short: short) }
+        }
 
         //The old engine must be gone before the new one asks for the same memory
         let old = process
@@ -517,7 +554,7 @@ extension AppState
         loadStarted = started
         await old?.waitForExit()
         guard number == loadNumber else { return }
-        if again == nil, after == nil { planNotice = estimate.crowdedNote(free: FreeMemory.bytes(), budget: estimate.budget(main: budget)) }
+        if again == nil, after == nil, !thoughShort { planNotice = estimate.crowdedNote(free: freeMemory()?.free, budget: estimate.budget(main: budget)) }
 
         //A layering's own engine has to be asked first, and its answer can change the plan
         while again == nil, let other = estimate.companion?.engine, otherEngineHelp[other.id] == nil
@@ -531,6 +568,12 @@ extension AppState
         {
             ask(about: model, estimate: estimate)
             return
+        }
+        if asksWhenShort, estimate != first
+        {
+            let short = await shortage(estimate)
+            guard number == loadNumber else { return }
+            if let short { return ask(about: model, estimate: estimate, short: short) }
         }
         expectedSeconds = expected(model, estimate)
         if again == nil, let withheld = FitCalculator.withheldChoice(info: info, budget: budget, choices: loadChoices(for: model.id, info: info))
@@ -683,11 +726,11 @@ extension AppState
     }
 
     //Whatever is loaded stays until the user answers
-    private func ask(about model: LocalModel, estimate: LoadEstimate)
+    private func ask(about model: LocalModel, estimate: LoadEstimate, short: MemoryShortage? = nil)
     {
         if let loadedModel { askedOver = loadedModel }
         loadStarted = nil
-        loadState = .needsConfirmation(modelID: model.id, estimate: estimate)
+        loadState = .needsConfirmation(modelID: model.id, estimate: estimate, short: short)
         settleWaiting(.asking)
     }
 

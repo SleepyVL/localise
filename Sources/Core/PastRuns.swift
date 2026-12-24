@@ -71,7 +71,18 @@ struct PastRun: Codable, Equatable
 //What macOS could give a program without taking it from another
 enum FreeMemory
 {
-    static func bytes() -> UInt64?
+    struct Reading: Equatable
+    {
+        var free: UInt64
+        var wired: UInt64 //Held by the system and the graphics chip
+    }
+
+    static func bytes() -> UInt64? { read()?.free }
+
+    //A model file that is only mapped counts as free already, except while the graphics chip holds it
+    static func givenBack(plan: UInt64, footprint: UInt64, wired: UInt64) -> UInt64 { min(plan, footprint + wired) }
+
+    static func read() -> Reading?
     {
         var stats = vm_statistics64()
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.stride / MemoryLayout<integer_t>.stride)
@@ -85,7 +96,7 @@ enum FreeMemory
         let pages = UInt64(stats.wire_count) + UInt64(stats.internal_page_count) + UInt64(stats.compressor_page_count)
         let taken = (pages - min(pages, UInt64(stats.purgeable_count))) * UInt64(getpagesize())
         let all = ProcessInfo.processInfo.physicalMemory
-        return all > taken ? all - taken : 0
+        return Reading(free: all > taken ? all - taken : 0, wired: UInt64(stats.wire_count) * UInt64(getpagesize()))
     }
 }
 

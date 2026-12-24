@@ -396,6 +396,7 @@ enum PickerTest
         await WindowTest.finishReply(state)
         check(asked("Eight, still there") == 1 && !WindowTest.lastReply(state).isEmpty, "and it answers: \(WindowTest.lastReply(state))")
         state.updateModelSettings(other.id) { $0 = $0.withoutLoadChoices }
+        await short(first, other)
 
         //The second must win, with only one engine left running
         way(first, "steady")
@@ -409,6 +410,43 @@ enum PickerTest
         let record = ((try? String(contentsOf: AppInfo.dataFolder.appendingPathComponent("record.txt"), encoding: .utf8)) ?? "").split(separator: "\n")
         let running = record.filter { $0.hasSuffix("started") }.count - record.filter { $0.hasSuffix("stopped") }.count
         print("      engines started and not stopped by their own account: \(running), one of which gave up as it loaded")
+    }
+
+    //It fits this Mac, but other apps have the memory
+    private static func short(_ first: LocalModel, _ other: LocalModel) async
+    {
+        guard var estimate = state.estimate(for: other) else { return check(false, "there is a plan") }
+        //The pretend model is small, so it is given a long chat and the bigger way of working
+        state.updateModelSettings(other.id) { ($0.contextLength, $0.flashAttention) = (other.info?.contextLength, false) }
+        estimate = state.estimate(for: other) ?? estimate
+        check(estimate.verdict != .tooBig && estimate.ramBytes > MemoryShortage.MARGIN, "the plan fits and needs \(ByteText.string(estimate.ramBytes))")
+        let key = other.id + " | test"
+        state.pastRuns.files[key] = [PastRun(estimate, failure: .memory)]
+        state.freeMemory = { FreeMemory.Reading(free: 0, wired: 0) }
+        state.begin(other)
+        check(await SelfTest.wait(5) { window.attachedSheet != nil }, "a model that other apps leave no memory for asks first")
+        await pause(0.4)
+        if let sheet = window.attachedSheet { WindowTest.shot(sheet, "loading-10-short") }
+        guard case .needsConfirmation(_, _, let question?) = state.loadState else { return check(false, "the question is about free memory: \(state.loadState)") }
+        print("      " + question.words(name: state.name(of: other)))
+        check(question.closing == state.name(of: first), "it names the model that would close")
+        state.declineLoad()
+        _ = await SelfTest.wait(5) { window.attachedSheet == nil }
+        check(state.loadedModel?.modelID == first.id, "Cancel leaves the loaded model loaded")
+
+        await closeModel()
+        state.selectedModelID = other.id
+        await send("Nine, little memory")
+        check(await SelfTest.wait(5) { window.attachedSheet != nil } && state.waiting.isWaiting, "a message waits for the answer")
+        await pause(0.3)
+        state.confirmLoad()
+        check(await SelfTest.wait(15) { asked("Nine, little memory") > 0 }, "Open anyway opens it without asking again, and sends")
+        await WindowTest.finishReply(state)
+        check(state.loadedModel?.modelID == other.id && asked("Nine, little memory") == 1, "once")
+        check(state.pastRuns.files[key]?.count == 1, "and what failed before is still known")
+        state.pastRuns.files[key] = nil
+        state.ignoreOtherApps()
+        state.updateModelSettings(other.id) { $0 = $0.withoutLoadChoices }
     }
 
     private static func pictures(_ first: LocalModel, _ other: LocalModel) async

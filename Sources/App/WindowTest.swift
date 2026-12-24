@@ -95,6 +95,7 @@ enum WindowTest
             return 2
         }
         let remembered = WindowKeeper.shared.memory.frame
+        state.ignoreOtherApps() //So that it goes the same way on a busy Mac
         _ = await SelfTest.wait(5) { NSApp.windows.contains { $0.isVisible && $0.canBecomeMain } }
         guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else
         {
