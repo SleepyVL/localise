@@ -196,20 +196,25 @@ struct MadeUpMac
     static let all = [apple("Apple M1", 8), apple("Apple M4", 16), apple("Apple M5 Pro", 24), apple("Apple M2 Pro", 32), apple("Apple M3 Max", 64), apple("Apple M4 Max", 128),
                       intel(8, card: nil), intel(16, card: nil), intel(32, card: nil), intel(16, card: 4), intel(32, card: 4), intel(64, card: 8), intel(128, card: 16)]
 
-    //The shipped engines, with the options their --help lists
+    private static func engine(_ id: String) throws -> Engine
+    {
+        let folder = URL(fileURLWithPath: TestRun.testsFolder).deletingLastPathComponent().appendingPathComponent("Engines/" + id)
+        var manifest = try JSONDecoder().decode(EngineManifest.self, from: Data(contentsOf: folder.appendingPathComponent("engine.json")))
+        if id.contains("tier") { manifest.server = "/bin/sh" }
+        return Engine(manifest: manifest, folder: folder)
+    }
+
+    //The shipped engine, with the options its --help lists
+    func engine() throws -> (engine: Engine, known: EngineCapabilities)
+    {
+        let help = "--moe-disk-mib N  keep\n--no-repack  no\n-ub, --ubatch-size N  step\n--threads N  t\n--cpu-moe  c\n--n-cpu-moe N  n\n--device D  d\n--gpu-layers, -ngl N  g\n--load-mode M  m\n-fa, --flash-attn [on|off|auto]  f\n--moe-tier-mib N  t\n--cache-ram N  r\n--spec-type none,draft-mtp  s\n"
+        return (try Self.engine(intel ? "macos-x86_64-vulkan" : "macos-arm64-metal"), EngineCapabilities.parse(help: help))
+    }
+
     func budget() throws -> MemoryBudget
     {
-        let folder = URL(fileURLWithPath: TestRun.testsFolder).deletingLastPathComponent().appendingPathComponent("Engines")
-        func engine(_ id: String) throws -> Engine
-        {
-            var manifest = try JSONDecoder().decode(EngineManifest.self, from: Data(contentsOf: folder.appendingPathComponent(id + "/engine.json")))
-            if id.contains("tier") { manifest.server = "/bin/sh" }
-            return Engine(manifest: manifest, folder: folder.appendingPathComponent(id))
-        }
-        let help = "--moe-disk-mib N  keep\n--no-repack  no\n-ub, --ubatch-size N  step\n--threads N  t\n--cpu-moe  c\n--n-cpu-moe N  n\n--device D  d\n--gpu-layers, -ngl N  g\n--load-mode M  m\n-fa, --flash-attn [on|off|auto]  f\n--moe-tier-mib N  t\n--spec-type none,draft-mtp  s\n"
-        let known = EngineCapabilities.parse(help: help)
-        let main = try engine(intel ? "macos-x86_64-vulkan" : "macos-arm64-metal")
-        let others = intel ? [main, try engine("macos-x86_64-metal-tier")] : [main]
+        let (main, known) = try engine()
+        let others = intel ? [main, try Self.engine("macos-x86_64-metal-tier")] : [main]
         return main.budget(ramBytes: gigabytes * Self.GB, cards: cards, capabilities: known, pool: EnginePool(engines: others, help: ["macos-x86_64-metal-tier": known], arch: "x86_64"))
     }
 }

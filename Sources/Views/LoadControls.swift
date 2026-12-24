@@ -168,7 +168,9 @@ struct LayersControl: View
                 .controlSize(.small)
                 .frame(width: LoadSettings.PICKER_WIDTH)
             }
-            .help(auto.strategy == .processorPreferred
+            .help(auto.strategy == .processorPreferred && auto.figureSource.isEmpty
+                  ? "How many of the model's \(estimate.totalLayers) layers run on the graphics card. An expert model that shares its work with a card like this one tends to stall, so Auto puts none there."
+                  : auto.strategy == .processorPreferred
                   ? "How many of the model's \(estimate.totalLayers) layers run on the graphics card. For this kind of model the processor alone was measured as faster than sharing with the card, so Auto puts none there."
                   : "How many of the model's \(estimate.totalLayers) layers run on the graphics card. The rest run on the processor, which is slower.")
             if choice == .custom
@@ -314,7 +316,7 @@ struct ExpertPlacementControl: View
                         .font(Theme.caption).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .help(unused ? "Nothing is on the graphics card for this model, so there is nothing to place. Switch Auto off to put its layers on the card and keep the experts in memory. " + FitNumbers.CARD_OVERRIDE_WARNING
+            .help(unused ? "Nothing is on the graphics card for this model, so there is nothing to place. Switch Auto off to put its layers on the card and keep the experts in memory. " + FitCalculator.cardWarning(info, state.budget)
                          : "This model has \(info.expertCount) experts in each layer and uses \(info.expertUsedCount) for each token. Keeping them in normal memory leaves the graphics card for the layers every token goes through.")
         }
     }

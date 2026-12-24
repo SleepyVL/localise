@@ -30,6 +30,15 @@ extension ModelSettings
         cpuExpertLayers = nil
     }
 
+    //The ones that change how a model is opened
+    var loadChoices: ModelSettings
+    {
+        var result = ModelSettings()
+        (result.contextLength, result.gpuLayers, result.flashAttention, result.cpuExpertLayers) = (contextLength, gpuLayers, flashAttention, cpuExpertLayers)
+        (result.drafting, result.layering, result.pictures) = (drafting, layering, pictures)
+        return result
+    }
+
     var withoutLoadChoices: ModelSettings
     {
         var plain = ModelSettings()

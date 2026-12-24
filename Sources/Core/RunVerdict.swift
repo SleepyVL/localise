@@ -56,7 +56,8 @@ struct MemorySpeed: Equatable
         return ["Pro": 150e9, "Max": 300e9, "Ultra": 800e9][String(words[2])] ?? 68e9
     }
 
-    static let here = MemorySpeed(chip: asked("machdep.cpu.brand_string"), model: asked("hw.model"))
+    static let model = asked("hw.model")
+    static let here = MemorySpeed(chip: asked("machdep.cpu.brand_string"), model: model)
 
     func placed(_ measured: String) -> String { isMeasured ? measured : measured.replacingOccurrences(of: "on this Mac", with: "on a similar Mac") }
 
@@ -80,6 +81,8 @@ struct RunOutlook: Equatable
     static let SSD = 1.5e9
     //Part of the experts missing from memory that a token still asks for. The most used ones are the ones kept
     static let MISSED = 0.2
+    //The same for kinds of model it was never measured with. If none were used more than others it would be 1
+    static let MISSED_UNTRIED = 0.4
 
     var verdict: RunVerdict
     var reason: String
@@ -90,6 +93,7 @@ struct RunOutlook: Equatable
         {
             verdict = .tooBig
             reason = estimate.notes.first ?? "Needs more memory than this Mac can give it."
+            if info.layout != nil, !estimate.advice.isEmpty { reason += " " + estimate.advice }
             return
         }
         guard let speed else
@@ -99,6 +103,12 @@ struct RunOutlook: Equatable
             return
         }
         let place = Self.place(estimate)
+        if let own = info.speed(estimate)
+        {
+            verdict = own >= Self.WELL ? .well : .slowly
+            reason = "\(place) In your last chats it wrote about \(own < 10 ? String(format: "%.1f", own) : String(Int(own.rounded()))) tokens a second."
+            return
+        }
         if let measured = Self.measured(estimate, info: info, budget: budget), let rate = Self.rate(in: measured)
         {
             verdict = rate >= Self.WELL ? .well : .slowly
@@ -124,7 +134,7 @@ struct RunOutlook: Equatable
         case .tiered: seconds = shared / speed.card + experts / speed.memory
         case .fromDisk:
             let held = Double(estimate.keptBytes) / Double(max(FitCalculator.layout(of: info).totalExpertBytes, 1))
-            seconds = (shared + experts) / speed.memory + experts * (1 - min(held, 1)) * MISSED / SSD
+            seconds = (shared + experts) / speed.memory + experts * (1 - min(held, 1)) * (FitNumbers.DISK_TRIED.contains(info.architecture) ? MISSED : MISSED_UNTRIED) / SSD
         //Splitting by layers is only a little faster than the processor alone
         case .splitLayers, .processorOnly, .processorPreferred, .expertsInMemory: seconds = (shared + experts) / speed.memory
         }

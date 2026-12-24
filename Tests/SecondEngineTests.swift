@@ -26,6 +26,7 @@ private func bigModel() -> GGUFInfo
     info.layout = layout
     info.fileBytes = layout.totalBytes
     info.metadata["qwen4exp.nextn_predict_layers"] = .unsigned(1)
+    info.layout?.hasDraftBlock = true
     return info
 }
 
@@ -211,6 +212,7 @@ func runSecondEngineTests() async
         expect(second.locksFlashAttention && !second.flashAttention(choice: true), "flash attention is off whatever the user chose")
         var info = expertModel()
         info.metadata["qwen4exp.nextn_predict_layers"] = .unsigned(1)
+        info.layout?.hasDraftBlock = true
         expect(second.capsThreads(for: info))
         expectEqual(second.manifest.reasoning, main.manifest.reasoning, "both are driven the same way")
 

@@ -25,8 +25,20 @@ struct LoadedModel: Equatable
     var serverOffered = false
     var seesPictures = false //The engine's own word, not the file's
     var picturesProblem: String?
+    var past: [PastRun] = [] //What the plan was made with, so what is learned since does not ask for a reload
 
     var pictureSizes: PictureSizes { estimate.pictures?.sizes ?? PictureSizes() }
+}
+
+//A load that failed in a way that another plan may get round
+struct FailedLoad
+{
+    static let MOST = 4 //Loading takes a while, so do not go on for ever
+
+    var kind: PastRun.Failure
+    var message: String
+    var log: String
+    var count = 0
 }
 
 enum LoadState: Equatable
@@ -140,7 +152,46 @@ extension AppState
     func estimate(for model: LocalModel) -> LoadEstimate?
     {
         guard let info = model.info else { return nil }
-        return plan(info: info, id: model.id)
+        return plan(info: remembering(info, id: model.id), id: model.id)
+    }
+
+    private func runKey(_ info: GGUFInfo, id: String) -> String
+    {
+        PastRuns.key(id: id, bytes: info.weightBytes, mac: MemorySpeed.model, ramBytes: ramBytes, engine: "\(engine?.id ?? "") \(engine?.manifest.llamaCppVersion ?? "")")
+    }
+
+    //Adds what happened the last times this file was opened here
+    func remembering(_ info: GGUFInfo, id: String) -> GGUFInfo
+    {
+        var result = info
+        result.past = loadedModel.flatMap { $0.modelID == id ? $0.past : nil } ?? pastRuns.runs(runKey(info, id: id))
+        return result
+    }
+
+    func forgetFailures(_ id: String)
+    {
+        pastRuns.forgetFailures(id: id)
+        guard var loaded = loadedModel, loaded.modelID == id else { return }
+        loaded.past.removeAll { $0.failure != nil }
+        if loaded != loadedModel { loadState = .loaded(loaded) }
+    }
+
+    func learnSpeed(_ stats: MessageStats?)
+    {
+        guard let stats, let loaded = loadedModel, let info = models.first(where: { $0.id == loaded.modelID })?.info else { return }
+        pastRuns.replied(loaded.estimate, tokens: stats.predictedTokens, speed: stats.tokensPerSecond,
+                         expected: RunOutlook.tokensPerSecond(loaded.estimate, info: info, speed: memorySpeed), unified: budget.unified, key: runKey(info, id: loaded.modelID))
+    }
+
+    //True when there is another way worth trying. A way chosen by hand is not second-guessed
+    private func learn(_ failure: PastRun.Failure?, estimate: LoadEstimate, info: GGUFInfo, id: String) -> Bool
+    {
+        guard let failure, modelSettings(id).layering == nil, estimate.verdict != .tooBig else { return false }
+        let key = runKey(info, id: id)
+        pastRuns.failed(estimate, failure, key: key)
+        var known = info
+        known.past = pastRuns.runs(key)
+        return plan(info: known, id: id).verdict != .tooBig
     }
 
     func plan(info: GGUFInfo, id: String) -> LoadEstimate
@@ -159,7 +210,7 @@ extension AppState
     func drafting(for model: LocalModel) -> DraftingState
     {
         guard let info = model.info else { return .notOffered }
-        if let other = plan(info: info, id: model.id).companion
+        if let other = plan(info: remembering(info, id: model.id), id: model.id).companion
         {
             if other.engine.draft(for: info) == nil { return .notOffered }
             if !other.drafts(info, wanted: true) { return .engineLacksIt }
@@ -206,7 +257,7 @@ extension AppState
         choices.drafting = drafting(info: info, id: model.id) == .on
         choices.pictures = loadChoices(for: model.id, info: info).pictures
         if !engineCapabilities.supportsExpertPlacement { choices.cpuExpertLayers = 0 }
-        return FitCalculator.plan(info: info, budget: budget, preferredContext: settings.preferredContext, choices: choices)
+        return FitCalculator.plan(info: remembering(info, id: model.id), budget: budget, preferredContext: settings.preferredContext, choices: choices)
     }
 
     //This Mac only, unless the user offered it to the network
@@ -301,15 +352,21 @@ extension AppState
             loadState = .failed("The engine stopped working, and \(loaded.displayName) is no longer in the models folder.")
             return
         }
+        var info = model.info
+        info?.past = loaded.past
         if step == .reload
         {
+            //Out of memory once is out of memory again, so then it is planned anew
+            let failure = EngineFailure.kind(log: log)
+            let lighter = failure == .memory && info.map { learn(failure, estimate: loaded.estimate, info: $0, id: model.id) } == true
             Task
             {
-                await load(model, again: loaded)
+                await load(model, again: lighter ? nil : loaded, after: lighter ? FailedLoad(kind: .memory, message: EngineRecovery.CUT_SHORT, log: log) : nil)
                 if recovery.onTrial, loadedModel?.modelID == loaded.modelID { setError(EngineRecovery.LOADED_AGAIN, on: reply.message.id, in: conversationID) }
             }
             return
         }
+        if let info { _ = learn(EngineFailure.kind(log: log), estimate: loaded.estimate, info: info, id: model.id) }
         unload()
         let layering = loaded.estimate.layering
         let usual = model.info.flatMap { FitCalculator.defaultLayout(for: $0, budget: budget) }?.id
@@ -332,11 +389,13 @@ extension AppState
 
     //Asks first if the load will not fit, unless forced
     //again: restart after a failure, exactly as it was. blind: why the picture file failed, so load without it
-    func load(_ model: LocalModel, force: Bool = false, again: LoadedModel? = nil, blind: String? = nil) async
+    //after: a failure that has been noted, so the plan is another one now
+    func load(_ model: LocalModel, force: Bool = false, again: LoadedModel? = nil, blind: String? = nil, after: FailedLoad? = nil) async
     {
         lastFailure = nil
-        if again == nil || blind != nil { picturesRefused[model.id] = blind }
-        if again == nil
+        planNotice = nil
+        if again == nil && after == nil || blind != nil { picturesRefused[model.id] = blind }
+        if again == nil, after == nil
         {
             recovery = EngineRecovery()
             if selectedModelID != model.id { selectedModelID = model.id }
@@ -373,7 +432,7 @@ extension AppState
             FileManager.default.fileExists(atPath: url.path) ? Result { try GGUF.read(url: url) } : nil
         }.value
         guard asked == loadNumber else { return } //Another load or a cancel came in meanwhile
-        let info: GGUFInfo
+        var info: GGUFInfo
         switch read
         {
         case .success(let found)?: info = found
@@ -394,10 +453,13 @@ extension AppState
         }
 
         let again = blind == nil ? again : nil
+        let key = runKey(info, id: model.id)
+        info.past = again?.past ?? pastRuns.runs(key)
         var estimate = again?.estimate ?? plan(info: info, id: model.id)
         if estimate.verdict == .tooBig && !force
         {
-            ask(about: model, estimate: estimate)
+            if let after { fail(after.message, log: after.log, model: model) }
+            else { ask(about: model, estimate: estimate) }
             return
         }
 
@@ -406,8 +468,9 @@ extension AppState
         clearEngine()
         let number = loadNumber //clearEngine moved it on
         loadState = .loading(modelID: model.id, progress: 0)
-        engineLog = again == nil && blind == nil ? [] : Array(engineLog.suffix(60)) //Keep what the engine said as it failed
+        engineLog = again == nil && blind == nil && after == nil ? [] : Array(engineLog.suffix(60)) //Keep what the engine said as it failed
         if let blind { appendLog("Localise: the engine did not start with the model's picture file, so the model is loaded without it. " + blind) }
+        else if let after { appendLog("Localise: " + after.kind.notice(name: model.displayName, opened: estimate)) }
         else if again != nil { appendLog("Localise: the engine stopped working (compute error), so it was stopped and the model is loaded again.") }
         engineReport = EngineLogReport()
         let started = Date()
@@ -462,6 +525,7 @@ extension AppState
         var options = again?.options ?? launchOptions(model: model, estimate: estimate, engine: main, port: port, blockCount: info.blockCount)
         options.port = port
         let layering = estimate.layering
+        let (planned, known) = (estimate, info)
 
         let process = EngineProcess(engine: engine, options: options, capabilities: capabilities)
         process.onLog =
@@ -498,8 +562,9 @@ extension AppState
                     //Only report an engine that dies in use. Stops and failed loads are handled elsewhere
                     guard let self, let process, self.process === process, !process.wasStopped, self.loadedModel != nil else { return }
                     self.endReplyAfterEngineDied()
-                    let reason = process.ending(whileLoading: false) ?? "The engine stopped unexpectedly."
+                    var reason = process.ending(whileLoading: false) ?? "The engine stopped unexpectedly."
                     let log = process.tail(60)
+                    if self.learn(EngineFailure.kind(log: log), estimate: planned, info: known, id: model.id) { reason += " Open it again and Localise will run it another way." }
                     process.cleanUpAfterExit()
                     self.process = nil
                     self.fail(reason, log: log, model: model, layering: layering)
@@ -523,8 +588,10 @@ extension AppState
                                      loadSeconds: Date().timeIntervalSince(started), supportsTools: info.supportsTools,
                                      engineID: engine.id, options: options, serverOffered: offered,
                                      seesPictures: props.seesPictures ?? process.arguments.contains("--mmproj"),
-                                     picturesProblem: picturesProblem(model: model, estimate: estimate, props: props))
+                                     picturesProblem: picturesProblem(model: model, estimate: estimate, props: props), past: info.past)
             engineReport = report
+            if estimate.verdict != .tooBig { pastRuns.opened(estimate, report: report, key: key) }
+            if let after { planNotice = after.kind.notice(name: name(of: model), opened: estimate) }
             picturesLastSent = []
             pictureCutShort = false
             loadState = .loaded(loaded)
@@ -544,9 +611,17 @@ extension AppState
             guard self.process === process, number == loadNumber else { return }
             if error is CancellationError { return } //unload has already tidied up
             let log = process.tail(60)
+            let killed = process.wasKilled
             process.stop()
             process.cleanUpAfterExit()
             self.process = nil
+            //Ask for less, a few times at most
+            let kind = EngineFailure.blamesLayering(error) ? EngineFailure.kind(log: log, killed: killed) : nil
+            if again == nil, (after?.count ?? 0) < FailedLoad.MOST, learn(kind, estimate: estimate, info: info, id: model.id), let kind
+            {
+                await load(model, after: FailedLoad(kind: kind, message: error.localizedDescription, log: log, count: (after?.count ?? 0) + 1))
+                return
+            }
             //Try once more without the picture file
             if options.pictures != nil, EngineFailure.blamesLayering(error)
             {

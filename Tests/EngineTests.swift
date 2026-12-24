@@ -552,7 +552,7 @@ func runEngineLaneTests() async
         expectEqual(plan.contextLength, 8192)
         expectEqual(plan.gpuBytes, 0)
         expectEqual(plan.headline, "Runs on the processor")
-        expect(plan.notes.contains { $0.contains("no graphics engine") })
+        expect(plan.notes.contains { $0.contains("no graphics card") })
         expectEqual(FitCalculator.plan(info: expertModel(), budget: budget).strategy, .processorOnly)
         var huge = llama8B
         huge.layout = nil
@@ -608,16 +608,22 @@ func runEngineLaneTests() async
         expect(intel.locksFlashAttention && !intel.flashAttentionDefault, "its defaultArgs turn flash attention off for good")
         expect(!intel.flashAttention(choice: true), "no per-model setting can turn it back on")
 
-        //The engine's measured budget wins over the 8 GB Metal reports
-        let cards = [GraphicsCard(name: "AMD Radeon Pro 5500M", memoryBytes: 8192 * MIB, unified: false, lowPower: false),
+        //8,176 is what Metal reports on the 2019 MacBook Pro
+        let cards = [GraphicsCard(name: "AMD Radeon Pro 5500M", memoryBytes: 8176 * MIB, unified: false, lowPower: false),
                      GraphicsCard(name: "Intel UHD Graphics 630", memoryBytes: 1536 * MIB, unified: true, lowPower: true)]
         let budget = intel.budget(ramBytes: 64 * GIB, cards: cards)
         expect(!budget.unified)
         expectEqual(mib(budget.gpuBytes), 7150)
-        expectEqual(mib(budget.cardBytes), 8176, "the smaller of what Metal and the engine say")
+        expectEqual(mib(budget.cardBytes), 8176)
         expectEqual(budget.cardName, "AMD Radeon Pro 5500M")
         expectEqual(budget.workingRule, .measuredVulkan)
         expectEqual(mib(intel.budget(ramBytes: 64 * GIB, cards: []).gpuBytes), 7150)
+        for (size, usable) in [(4080, 3054), (16368, 15342)]
+        {
+            let other = [GraphicsCard(name: "Another card", memoryBytes: UInt64(size) * MIB, unified: false, lowPower: false)]
+            expectEqual(mib(intel.budget(ramBytes: 64 * GIB, cards: other).gpuBytes), usable, "the same part is kept free on any card")
+        }
+        expect(intel.budget(ramBytes: 64 * GIB, cards: [cards[1]]).processorOnly, "only built-in graphics: the engine's own card is not in this Mac")
 
         var options = EngineArguments.Options(modelPath: "/m.gguf", port: 4000, contextLength: 8192, gpuLayers: 33)
         options.flashAttention = EngineArguments.flashAttentionArgument(engine: intel, choice: true)
@@ -655,6 +661,7 @@ func runEngineLaneTests() async
         var info = expertModel()
         expect(intel.draft(for: info) == nil, "no block in the header, no drafting")
         info.metadata["qwen4exp.nextn_predict_layers"] = .unsigned(1)
+        info.layout?.hasDraftBlock = true
         expectEqual(intel.draft(for: info)?.args, ["--spec-type", "draft-mtp"])
         expectEqual(intel.draft(for: info)?.type, "draft-mtp")
         expectEqual(intel.draft(for: info)?.nMax, 3)
@@ -756,6 +763,9 @@ func runEngineLaneTests() async
 
         var plainBudget = budget
         plainBudget.tuning = [:]
+        expectEqual(FitCalculator.plan(info: info, budget: plainBudget).strategy, .processorPreferred, "nor is a model nobody measured split")
+        expect(FitCalculator.plan(info: info, budget: plainBudget).notes.first?.hasPrefix(FitNumbers.SPLIT_EXPERTS_TEXT) == true, "without a claim to have measured it")
+        plainBudget.expertTuning = nil
         expectEqual(FitCalculator.plan(info: info, budget: plainBudget).strategy, .expertsInMemory)
         expectEqual(FitCalculator.plan(info: info, budget: intelBudget()).strategy, .expertsInMemory)
 
@@ -812,6 +822,7 @@ func runEngineLaneTests() async
         let intel = try intelEngine()
         var info = expertModel()
         info.metadata["qwen4exp.nextn_predict_layers"] = .unsigned(1)
+        info.layout?.hasDraftBlock = true
         let plan = FitCalculator.plan(info: info, budget: intel.budget(ramBytes: 64 * GIB, cards: []))
         var options = EngineArguments.Options(modelPath: "/models/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf", port: 4000,
                                               contextLength: plan.contextLength, gpuLayers: plan.gpuLayers)
@@ -881,7 +892,7 @@ func runEngineLaneTests() async
         expectEqual(tuning?.layouts.map { $0.strategy }, [.processor, .expertsInMemory, .tiered])
         expectEqual(tuning?.layouts.map { $0.experimental }, [false, false, true])
         expectEqual(tuning?.layouts.last?.title, "Tiered (experimental)")
-        expect(tuning?.layouts.first?.explanation.hasSuffix("Measured: 9 to 11 tokens a second on this Mac.") == true)
+        expect(tuning?.layouts.first?.explanation.hasSuffix("Measured: 9 to 11 tokens a second on a 2019 MacBook Pro.") == true)
         expect(tuning?.layouts.last?.explanation.hasPrefix("Experimental. ") == true)
         expect(tuning?.preferProcessor == true, "preferredLayout is still there for an app that does not know layouts")
 
@@ -934,6 +945,7 @@ func runEngineLaneTests() async
         let intel = try intelWithOwnTier()
         var info = expertModel()
         info.metadata["qwen4exp.nextn_predict_layers"] = .unsigned(1)
+        info.layout?.hasDraftBlock = true
         let help = EngineCapabilities.parse(help: """
         -t,    --threads N                      number of CPU threads to use during generation (default: -1)
         -c,    --ctx-size N                     size of the prompt context
@@ -988,7 +1000,7 @@ func runEngineLaneTests() async
         expectEqual(line("processor-draft").text, automatic.text)
         expectEqual(automatic.plan.gpuBytes, 0)
         expect(automatic.plan.headline.hasPrefix("Layering: Processor. Runs on the processor"), automatic.plan.headline)
-        expectEqual(automatic.plan.notes, ["The whole model runs on the processor, and its own drafting block guesses ahead when the file has one. Measured: 9 to 11 tokens a second on this Mac."])
+        expectEqual(automatic.plan.notes, ["The whole model runs on the processor, and its own drafting block guesses ahead when the file has one. Measured: 9 to 11 tokens a second on a 2019 MacBook Pro."])
         expectEqual(line(nil, drafting: false).text, start + "--device none --gpu-layers 0" + rest)
 
         let shared = line("card-shared")
@@ -1386,7 +1398,8 @@ func runEngineLaneTests() async
         expect(aborted.contains("crashed (signal 6)") && aborted.contains("graphics card"), aborted)
         expect(EngineFailure.describe(reason: .exit, status: 1, whileLoading: true, log: "").contains("exit code 1"))
         expect(EngineFailure.cause(log: "dyld[1]: Library not loaded: @rpath/libllama.dylib")?.contains("library the engine needs") == true)
-        expect(EngineFailure.cause(log: "llama_model_load: error loading model: error loading model architecture: unknown model architecture: 'qwen9'")?.contains("too old") == true)
+        expect(EngineFailure.cause(log: "llama_model_load: error loading model: error loading model architecture: unknown model architecture: 'qwen9'")?.contains("does not know this kind of model (qwen9)") == true)
+        expect(EngineFailure.cause(log: "llama_model_load: error loading model: missing tensor 'blk.0.ffn_down_exps.weight'")?.contains("more recent file") == true)
         let odd = "0.00.100.000 I all good\n0.00.200.000 E srv  main: something failed in a new way\n0.00.300.000 I bye"
         expectEqual(EngineFailure.lastComplaint(log: odd), "srv main: something failed in a new way")
         expect(EngineFailure.describe(reason: .exit, status: 3, whileLoading: true, log: odd).hasSuffix("Its last message was: srv main: something failed in a new way"))

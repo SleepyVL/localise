@@ -11,6 +11,18 @@ private func plan(_ info: GGUFInfo, _ mac: MadeUpMac, context: Int? = nil) throw
     return FitCalculator.plan(info: info, budget: try mac.budget(), preferredContext: AppSettings.PREFERRED_CONTEXT, choices: choices)
 }
 
+//As AppState puts them together
+private func arguments(_ info: GGUFInfo, _ mac: MadeUpMac) throws -> String
+{
+    let (engine, known) = try mac.engine()
+    let made = try plan(info, mac)
+    var options = EngineArguments.Options(modelPath: "/m.gguf", port: 1, contextLength: made.contextLength, gpuLayers: made.gpuLayers)
+    EngineArguments.follow(made, options: &options)
+    if let draft = engine.draft(for: info) { (options.draftType, options.draftArgs) = (draft.type, draft.args ?? []) }
+    else { EngineArguments.draftFromDisk(info, options: &options) }
+    return EngineArguments.build(engine: engine, options: options, capabilities: known).filter { !["-lv", "4", "--no-webui", "--jinja", "--no-context-shift"].contains($0) }.joined(separator: " ")
+}
+
 private func short(_ plan: LoadEstimate) -> String
 {
     let sizes = [plan.weightsBytes, plan.contextBytes, plan.overheadBytes, plan.gpuBytes, plan.ramBytes, plan.keptBytes].map { String($0 / MB) }.joined(separator: " ")
@@ -79,6 +91,9 @@ func runAnyModelTests()
             expectEqual(short(try plan(info, air, context: context)), wanted, "Air at \(context ?? 0)")
         }
         expectEqual(try plan(info, air, context: 65536).verdict, .tooBig)
+        expectEqual(try arguments(info, air), "--model /m.gguf --host 127.0.0.1 --port 1 --ctx-size 16384 --n-gpu-layers 0 --moe-disk-mib 6553 --no-repack --ubatch-size 2048"
+                    + " --spec-type draft-mtp --spec-draft-n-vocab 100000 --spec-draft-n-max 2 --spec-draft-p-min 0.8 --parallel 1")
+        expectEqual(try arguments(info, .intel(64, card: 8)), "--model /m.gguf --host 127.0.0.1 --port 1 --ctx-size 16384 --device none --gpu-layers 0 --spec-type draft-mtp --parallel 1 --flash-attn off --cache-ram 0")
         for (context, wanted) in [(nil, "processorPreferred partlyOnCPU 16384 layers 0 step 0 MiB 33555 463 1245 0 35263 0"),
                                   (8192, "processorPreferred partlyOnCPU 8192 layers 0 step 0 MiB 33555 263 867 0 34685 0"),
                                   (32768, "processorPreferred partlyOnCPU 32768 layers 0 step 0 MiB 33555 863 1803 0 36221 0"),

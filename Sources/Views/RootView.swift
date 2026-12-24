@@ -23,6 +23,13 @@ struct RootView: View
                 else
                 {
                     SetupBanner()
+                    if let notice = state.planNotice
+                    {
+                        NoticeStrip(text: notice, colour: Theme.warn, symbol: "exclamationmark.triangle.fill")
+                        {
+                            Button("Dismiss") { state.planNotice = nil }.buttonStyle(StandardButtonStyle(small: true))
+                        }
+                    }
                 }
                 if !state.sidebarVisible, let news = state.updateNews { UpdateStrip(news: news) }
                 //A wide screen is cut off instead of pushing the sidebar out

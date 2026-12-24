@@ -12,7 +12,7 @@ struct LoadWarningSheet: View
             HStack(spacing: Theme.SPACE.m)
             {
                 Image(systemName: "exclamationmark.triangle.fill").font(.system(size: Theme.ICON.bar)).foregroundStyle(Theme.warn)
-                Text("This is too big for this Mac as it is set").font(Theme.title).kerning(Theme.TITLE_KERNING)
+                Text(title).font(Theme.title).kerning(Theme.TITLE_KERNING)
             }
             if case .needsConfirmation(_, let estimate) = state.loadState
             {
@@ -36,17 +36,16 @@ struct LoadWarningSheet: View
         .background(Theme.sidebar)
     }
 
+    private var title: String
+    {
+        guard case .needsConfirmation(let id, _) = state.loadState, let model = state.models.first(where: { $0.id == id }) else { return RunVerdict.tooBig.words }
+        return (state.outlook(for: model)?.verdict ?? .tooBig).words
+    }
+
     private func advice(_ estimate: LoadEstimate) -> String
     {
         let budget = estimate.budget(main: state.budget)
-        if budget.processorOnly || budget.unified
-        {
-            return "Let it remember less of the chat (a smaller context length), or get a smaller file of the same model."
-        }
-        if estimate.gpuBytes > budget.gpuBytes
-        {
-            return "Opening it anyway asks the graphics card for more than it has. Nothing fails when that happens, but replies can slow to less than a word a second. Letting it remember less of the chat, so that all of it stays on the card, is several times faster than moving part of it to the processor."
-        }
-        return "Let it remember less of the chat (a smaller context length), or get a smaller file of the same model."
+        guard !budget.unified, estimate.gpuBytes > budget.gpuBytes else { return estimate.advice }
+        return "Opening it anyway asks the graphics card for more than it has. Nothing fails when that happens, but replies can slow to less than a word a second. " + estimate.advice
     }
 }

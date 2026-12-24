@@ -351,6 +351,7 @@ extension AppState
             live.end()
             lastReply = (message, false)
             if message.error == nil { _ = recovery.step(after: message, engineFailed: false) }
+            learnSpeed(message.stats)
             //Stopped before the first token, so there is nothing to keep
             let empty = message.isEmptyReply && (message.reasoning ?? "").isEmpty && message.error == nil
             if !empty { append(message, to: conversationID) }
