@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-#Pretend GitHub with three releases, for the update check
-#Usage: python3 stub_releases.py [status]
+#Pretend GitHub with three releases, for the update check. Their disk images are at /image, sent slowly
+#Usage: python3 stub_releases.py [status] [file to send as the image]
+import hashlib
 import json
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 STATUS = int(sys.argv[1]) if len(sys.argv) > 1 else 200
+IMAGE = open(sys.argv[2], "rb").read() if len(sys.argv) > 2 else b"not a disk image" * 60000
 PAGE = "https://github.com/SleepyVL/localise/releases/"
 INSTALL = "\r\n\r\nFor Intel and Apple silicon Macs with macOS 15 or later. Everything it needs is inside.\r\n\r\n1. Open the file"
 
 
 def release(version, body, **more):
     return {"tag_name": "v" + version, "html_url": PAGE + "tag/v" + version, "body": body + INSTALL, "draft": False, "prerelease": False,
-            "assets": [{"browser_download_url": PAGE + "download/v%s/Localise-%s.dmg" % (version, version)}], **more}
+            "assets": [{"browser_download_url": PAGE + "download/v%s/Localise-%s.dmg" % (version, version), "size": len(IMAGE),
+                        "digest": "sha256:" + hashlib.sha256(IMAGE).hexdigest()}], **more}
 
 
 RELEASES = [release("0.3.0", "Older than this one."),
@@ -24,12 +28,19 @@ RELEASES = [release("0.3.0", "Older than this one."),
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = json.dumps(RELEASES).encode()
+        image = self.path.endswith("/image")
+        body = IMAGE if image else json.dumps(RELEASES).encode()
         self.send_response(STATUS)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Agent", self.headers.get("User-Agent", ""))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            for start in range(0, len(body), 1 + len(body) // 10):
+                self.wfile.write(body[start:start + 1 + len(body) // 10])
+                if image:
+                    time.sleep(0.15)
+        except BrokenPipeError:
+            pass  #The download was stopped
 
     def log_message(self, *args):
         pass

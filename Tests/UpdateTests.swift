@@ -29,6 +29,13 @@ func runUpdateTests() async
         expectEqual(read("[1,{},{\"tag_name\":\"v9\"},{\"tag_name\":\"v9\",\"html_url\":\"https://evil.com/x\"}]")?.count, 0)
         let plain = read("[{\"tag_name\":\"v9\",\"html_url\":\"\(link)tag/v9\",\"assets\":[{\"browser_download_url\":\"https://evil.com/a.dmg\"}]}]")
         expectEqual(plain?.first?.download.absoluteString, link + "tag/v9", "without a file of ours, the page")
+        func file(_ more: String) -> ReleaseFile? { read("[{\"tag_name\":\"v9\",\"html_url\":\"\(link)tag/v9\",\"assets\":[{\"browser_download_url\":\"\(link)download/v9/a.dmg\"\(more)}]}]")?.first?.file }
+        let sum = String(repeating: "aB", count: 32)
+        expectEqual(file(",\"size\":7,\"digest\":\"sha256:\(sum)\"")?.sha256, sum.lowercased())
+        for odd in ["", ",\"size\":7", ",\"size\":0,\"digest\":\"sha256:\(sum)\"", ",\"size\":7,\"digest\":\"md5:\(sum)\"", ",\"size\":7,\"digest\":null", ",\"size\":7,\"digest\":\"sha256:12\""]
+        {
+            expect(file(odd) == nil, "cannot be checked, so it is not installed: \(odd)")
+        }
         expect(ReleaseFeed.read(Data(repeating: 32, count: ReleaseFeed.MOST_BYTES + 1)) == nil)
     }
 
@@ -44,6 +51,7 @@ func runUpdateTests() async
         expectEqual(news?.title, "Localise 99.0 is available")
         expectEqual(news?.parts.map(\.version.text), ["99.0", "98.0"])
         expectEqual(news?.download?.lastPathComponent, "Localise-99.0.dmg")
+        expect(news?.file?.url == news?.download && news?.file?.bytes == 960_000 && news?.file?.sha256.count == 64)
         expectEqual(news?.lines, ["Reads long messages twice as fast.", "Talks to more kinds of model.", "Smaller download."])
         expect(news?.hasMore == true && news?.parts.contains { $0.notes.contains("Intel") || $0.notes.contains("Open the file") } == false)
         expect(UpdateNews.available(found, current: version("99.0")) == nil)

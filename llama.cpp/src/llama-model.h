@@ -1039,6 +1039,9 @@ struct llama_model {
 
     //Whether experts are read from the model's file as needed
     bool experts_on_disk() const;
+
+    // why the draft layers in the model's own file cannot be used, or nullptr when they can
+    const char * draft_unsuited() const;
     llama_split_mode split_mode() const;
     llama_load_mode  load_mode()  const;
     bool no_alloc() const;

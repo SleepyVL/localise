@@ -511,9 +511,6 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     // make sure hc_init is in the same graph split as the first layer (-sm tensor)
     ggml_build_forward_expand(gf, res_hc);
 
-    const char * n_next = getenv("LLAMA_MOE_GUESS_NEXT");
-    const bool guess_next = model.experts_on_disk() && n_next && atoi(n_next) > 0;
-
     for (int il = 0; il < n_layer; ++il) {
         if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
             res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
@@ -564,13 +561,6 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         }
 
         res_hc = build_hc_combine(res_hc, cur, attn_mix.inject, il);
-
-        //The next layer's experts, to be read once this layer's are under way
-        if (guess_next && n_tokens <= 8 && il + 1 < n_layer) {
-            ggml_build_forward_expand(gf, res_hc);
-            const auto & next = model.layers[il + 1];
-            build_expert_guess(build_hc_mix(res_hc, next.hc_ffn_norm, next.hc_ffn_down, next.hc_ffn_up, nullptr, next.hc_ffn_down_inject, il + 1).cur, il + 1, true);
-        }
 
         hc_mix ffn_mix = build_hc_mix(res_hc,
                 model.layers[il].hc_ffn_norm,

@@ -2425,7 +2425,7 @@ ggml_tensor * llm_graph_context::build_ffn(
     return cur;
 }
 
-void llm_graph_context::build_expert_guess(ggml_tensor * cur, int il, bool next) const {
+void llm_graph_context::build_expert_guess(ggml_tensor * cur, int il) const {
     if (!model.experts_on_disk() || cur->ne[1] > 8) {
         return;
     }
@@ -2435,59 +2435,16 @@ void llm_graph_context::build_expert_guess(ggml_tensor * cur, int il, bool next)
         return;
     }
     //The likeliest are right four times out of five, the last few only half the time
-    int n_guess = (hparams.n_expert_used(il)*5 + 7)/8;
-    if (next) {
-        static const int n_next = getenv("LLAMA_MOE_GUESS_NEXT") ? atoi(getenv("LLAMA_MOE_GUESS_NEXT")) : 0;
-        n_guess = n_next;
-    }
-    if (n_guess <= 0) {
-        return;
-    }
-    static const float margin = getenv("LLAMA_MOE_GUESS_MARGIN") ? (float) atof(getenv("LLAMA_MOE_GUESS_MARGIN")) : 0.0f;
-    if (!next || margin <= 0.0f) {
-        ggml_tensor * picks = ggml_argsort_top_k(ctx0, ggml_mul_mat(ctx0, layer.ffn_gate_inp, cur), n_guess);
-        picks = ggml_cont(ctx0, picks);
-        ggml_tensor * guess = ggml_custom_4d(ctx0, GGML_TYPE_I32, 1, 1, 1, 1, &picks, 1,
-            next ? +[](ggml_tensor * dst, int ith, int, void * experts) {
-                if (ith == 0) {
-                    ggml_moe_disk_guess_next(((const ggml_tensor *) experts)->data, (const int32_t *) dst->src[0]->data, ggml_nelements(dst->src[0]));
-                }
-            } : +[](ggml_tensor * dst, int ith, int, void * experts) {
-                if (ith == 0) {
-                    ggml_moe_disk_guess(((const ggml_tensor *) experts)->data, (const int32_t *) dst->src[0]->data, ggml_nelements(dst->src[0]));
-                }
-            }, 1, layer.ffn_down_exps);
-        cb(guess, next ? "ffn_moe_guess_next" : "ffn_moe_guess", il);
-        ggml_build_forward_expand(gf, guess);
-        return;
-    }
-    //Only the ones that lead the first expert that would not be used by enough
-    ggml_tensor * logits = ggml_mul_mat(ctx0, layer.ffn_gate_inp, cur);
-    ggml_tensor * guess = ggml_custom_4d(ctx0, GGML_TYPE_I32, 1, 1, 1, 1, &logits, 1,
+    const int n_guess = (hparams.n_expert_used(il)*5 + 7)/8;
+    ggml_tensor * picks = ggml_argsort_top_k(ctx0, ggml_mul_mat(ctx0, layer.ffn_gate_inp, cur), n_guess);
+    picks = ggml_cont(ctx0, picks);
+    ggml_tensor * guess = ggml_custom_4d(ctx0, GGML_TYPE_I32, 1, 1, 1, 1, &picks, 1,
         [](ggml_tensor * dst, int ith, int, void * experts) {
-            if (ith != 0) {
-                return;
+            if (ith == 0) {
+                ggml_moe_disk_guess(((const ggml_tensor *) experts)->data, (const int32_t *) dst->src[0]->data, ggml_nelements(dst->src[0]));
             }
-            const ggml_tensor * scores = dst->src[0];
-            const int n = (int) scores->ne[0];
-            const int n_used = std::min(n - 1, dst->op_params[GGML_MAX_OP_PARAMS/sizeof(int32_t) - 1]);
-            const int n_most = dst->op_params[GGML_MAX_OP_PARAMS/sizeof(int32_t) - 2];
-            std::vector<int32_t> order(n), picks;
-            for (int64_t t = 0; t < scores->ne[1]; t++) {
-                const float * score = (const float *) ((const char *) scores->data + t*scores->nb[1]);
-                for (int i = 0; i < n; i++) {
-                    order[i] = i;
-                }
-                std::partial_sort(order.begin(), order.begin() + n_used + 1, order.end(), [&](int32_t a, int32_t b) { return score[a] > score[b]; });
-                for (int i = 0; i < std::min(n_used, n_most) && score[order[i]] >= score[order[n_used]] + margin; i++) {
-                    picks.push_back(order[i]);
-                }
-            }
-            ggml_moe_disk_guess_next(((const ggml_tensor *) experts)->data, picks.data(), picks.size());
         }, 1, layer.ffn_down_exps);
-    guess->op_params[GGML_MAX_OP_PARAMS/sizeof(int32_t) - 1] = hparams.n_expert_used(il);
-    guess->op_params[GGML_MAX_OP_PARAMS/sizeof(int32_t) - 2] = n_guess;
-    cb(guess, "ffn_moe_guess_next", il);
+    cb(guess, "ffn_moe_guess", il);
     ggml_build_forward_expand(gf, guess);
 }
 

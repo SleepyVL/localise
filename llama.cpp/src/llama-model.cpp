@@ -1488,6 +1488,7 @@ struct llama_model::impl {
 
     //The experts that are read from those files, let go of before the files are
     std::unique_ptr<ggml_moe_disk, decltype(&ggml_moe_disk_free)> moe_disk{nullptr, ggml_moe_disk_free};
+    bool experts_in_file = false; // the same when only the memory is being worked out
 
     // objects representing data potentially being locked in memory
     llama_mlocks mlock_bufs;
@@ -2186,25 +2187,42 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
     if (ml.lazy.experts) {
         pimpl->moe_disk.reset(ggml_moe_disk_new(params.moe_disk_size));
-        int n_added = 0;
+        int    n_added  = 0;
+        int    n_layers = 0;
+        size_t n_bytes  = 0;
         for (int il = 0; il < (int) layers.size(); il++) {
+            const int n_before = n_added;
             for (ggml_tensor * t : { layers[il].ffn_up_exps, layers[il].ffn_gate_exps, layers[il].ffn_gate_up_exps, layers[il].ffn_down_exps }) {
                 const auto * weight = t && ml.lazy.has(t) ? ml.get_weight(ggml_get_name(t)) : nullptr;
+                pimpl->experts_in_file |= weight || (t && ml.no_alloc);
                 if (weight && ggml_moe_disk_add(pimpl->moe_disk.get(), il, t, ml.files.at(weight->idx)->path(), weight->offs)) {
                     n_added++;
+                    n_bytes += ggml_nbytes(t);
                 }
             }
+            n_layers += n_added > n_before;
+        }
+        // the app reads these two lines
+        if (n_added > 0) {
+            LLAMA_LOG_INFO("moe disk: on, %d expert tensors of %d layers stay in the file, keeping %zu MiB of %zu MiB in memory\n",
+                n_added, n_layers, std::min(params.moe_disk_size, n_bytes)/1024/1024, n_bytes/1024/1024);
+        } else if (!ml.no_alloc) {
+            LLAMA_LOG_WARN("moe disk: off, the ordinary path is used: %s\n",
+                hparams.n_expert == 0     ? "this model has no experts" :
+                !pimpl->experts_in_file   ? "this model's experts cannot stay in its file" : "the model's file could not be read a second time");
         }
         if (n_added == 0) {
             pimpl->moe_disk.reset();
         }
-        LLAMA_LOG_INFO("%s: %d expert tensors are read from the file as needed, keeping %zu MiB in memory\n", __func__, n_added, params.moe_disk_size/1024/1024);
     }
 
     if (use_mmap_buffer) {
         for (size_t idx = 0; idx < ml.mappings.size(); idx++) {
             pimpl->mapping_paths.emplace_back(ml.files.at(idx)->path());
             pimpl->mappings.emplace_back(std::move(ml.mappings[idx]));
+            if (pimpl->moe_disk) {
+                ggml_moe_disk_guard(pimpl->moe_disk.get(), pimpl->mappings.back()->addr(), pimpl->mappings.back()->size());
+            }
         }
     }
 
@@ -2647,8 +2665,49 @@ const float * llama_model::tensor_split() const {
     return params.tensor_split;
 }
 
+const char * llama_model::draft_unsuited() const {
+    // router_layer >= 0 means n_layer_nextn is repurposed for a router layer, not real MTP
+    if (hparams.n_layer_nextn == 0 || hparams.router_layer >= 0) {
+        return "the model has no draft layers";
+    }
+    bool several = false;
+    switch (arch) {
+        case LLM_ARCH_HY_V3:
+        case LLM_ARCH_MIMO2:
+        case LLM_ARCH_STEP35:
+        case LLM_ARCH_GEMMA4_ASSISTANT:
+            several = true;
+            break;
+        case LLM_ARCH_BAILINGMOE3:
+        case LLM_ARCH_COHERE2MOE:
+        case LLM_ARCH_DEEPSEEK2:
+        case LLM_ARCH_DEEPSEEK32:
+        case LLM_ARCH_DEEPSEEK4:
+        case LLM_ARCH_GLM_DSA:
+        case LLM_ARCH_GLM4_MOE:
+        case LLM_ARCH_GLM5_NEXT:
+        case LLM_ARCH_MELLUM:
+        case LLM_ARCH_NEMOTRON_H_MOE:
+        case LLM_ARCH_QWEN3NEXT:
+        case LLM_ARCH_QWEN35:
+        case LLM_ARCH_QWEN35MOE:
+        case LLM_ARCH_QWEN4EXP:
+        case LLM_ARCH_XING4_0:
+            break;
+        default:
+            return "this engine cannot use the draft layers of this kind of model";
+    }
+    if (hparams.n_layer_nextn > 1 && !several) {
+        return "this engine can only use one draft layer of this kind of model";
+    }
+    if (arch == LLM_ARCH_MIMO2 && layers[hparams.n_layer()].wqkv == nullptr) {
+        return "the draft layers are in an older form";
+    }
+    return nullptr;
+}
+
 bool llama_model::experts_on_disk() const {
-    return params.moe_disk_size > 0;
+    return pimpl->experts_in_file;
 }
 
 uint32_t llama_model::n_gpu_layers() const {

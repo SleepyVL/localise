@@ -82,6 +82,34 @@ static std::vector<float> run(ggml_backend_t backend, const weights & w, int il,
     return out;
 }
 
+//A long batch for another device: the layers in turn, each with the experts it uses copied out. Sometimes it is given up half way
+static int copy_wrong(const weights & memory, const weights & disk, std::mt19937 & random)
+{
+    int n_wrong = 0;
+    const int n_layers = 1 + random() % N_LAYER;
+    for (int il = 0; il < n_layers; il++)
+    {
+        std::vector<uint8_t> used(N_EXPERT);
+        const unsigned share = 1 + random() % 4;
+        for (uint8_t & u : used)
+        {
+            u = random() % 4 < share;
+        }
+        const ggml_tensor * pairs[3][2] = { { memory.up[il], disk.up[il] }, { memory.gate[il], disk.gate[il] }, { memory.down[il], disk.down[il] } };
+        for (const auto & pair : pairs)
+        {
+            std::vector<char> to(ggml_nbytes(pair[0]), 0x55);
+            n_wrong += !ggml_moe_disk_copy(pair[1]->data, used.data(), to.data());
+            const size_t size = pair[0]->nb[2];
+            for (int i = 0; i < N_EXPERT; i++)
+            {
+                n_wrong += used[i] ? memcmp(to.data() + size*i, (const char *) pair[0]->data + size*i, size) != 0 : to[size*i] != 0x55 || to[size*(i + 1) - 1] != 0x55;
+            }
+        }
+    }
+    return n_wrong;
+}
+
 static void test(ggml_type type, size_t skew)
 {
     std::mt19937 random(7);
@@ -133,12 +161,14 @@ static void test(ggml_type type, size_t skew)
 
     const char * most = getenv("TEST_THREADS"); //To leave a Mac in use alone
     const int n_threads = most ? atoi(most) : 7;
-
-    const int n_steps = most ? 100 : 400;
-
-    int n_wrong = 0;
+    const int n_steps   = most ? 100 : 400;
+    int n_wrong = 0, n_wrong_copies = 0;
     for (int step = 0; step < n_steps; step++)
     {
+        if (step % 10 == 5)
+        {
+            n_wrong_copies += copy_wrong(memory, disk, random);
+        }
         const int n_tokens = step % 20 == 0 ? 96 : 1 + (int) (random() % 5);
         ggml_backend_cpu_set_n_threads(backend.get(), 1 + step % n_threads);
         std::vector<float> input(N_EMBD*n_tokens);
@@ -163,15 +193,13 @@ static void test(ggml_type type, size_t skew)
             guesses.push_back(random() % N_EXPERT);
         }
         ggml_moe_disk_guess(disk.down[step % 3 == 0 ? random() % N_LAYER : il]->data, guesses.data(), guesses.size());
-        for (int32_t & g : guesses)
-        {
-            g = random() % N_EXPERT;
-        }
-        ggml_moe_disk_guess_next(disk.down[(il + 1 + step % 2) % N_LAYER]->data, guesses.data(), 4);
         const std::vector<float> got  = run(backend.get(), disk,   il, input, picks, n_tokens);
         n_wrong += memcmp(want.data(), got.data(), want.size()*sizeof(float)) != 0;
     }
     check(n_wrong == 0, "the same bits as in memory");
+    check(n_wrong_copies == 0, "the same bits copied for another device");
+    std::vector<uint8_t> none(N_EXPERT);
+    check(!ggml_moe_disk_copy(memory.up[0]->data, none.data(), nullptr), "weights in memory are not copied");
 
     ggml_moe_disk_stats stats;
     ggml_moe_disk_get_stats(experts, &stats);
@@ -190,19 +218,9 @@ static void test(ggml_type type, size_t skew)
 
 int main()
 {
-    //Through the file cache, and past it with threads that only read
-    for (const char * readers : { "0", "1", "5" })
-    {
-        setenv("LLAMA_MOE_DISK_READERS", readers, 1);
-        setenv("LLAMA_MOE_DISK_COMPUTE_READS", readers[0] == '5' ? "1" : "0", 1);
-        printf("%s readers\n", readers);
-        test(GGML_TYPE_Q4_K, 0);
-        test(GGML_TYPE_Q5_K, 4096 + 32);
-        if (!getenv("TEST_THREADS"))
-        {
-            test(GGML_TYPE_F32, 16384*3 + 64);
-        }
-    }
+    test(GGML_TYPE_Q4_K, 0);
+    test(GGML_TYPE_Q5_K, 4096 + 32);
+    test(GGML_TYPE_F32,  16384*3 + 64);
     printf(n_bad ? "%d checks failed\n" : "every check passed\n", n_bad);
     return n_bad ? 1 : 0;
 }

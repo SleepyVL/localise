@@ -157,13 +157,15 @@ extern "C" {
     GGML_BACKEND_API ggml_moe_disk_t ggml_moe_disk_new(size_t budget);
     GGML_BACKEND_API void ggml_moe_disk_free(ggml_moe_disk_t disk);
 
+    //The file as it is in memory: once a part of it cannot be read, every graph fails instead of the program
+    GGML_BACKEND_API void ggml_moe_disk_guard(ggml_moe_disk_t disk, const void * data, size_t size);
+
     //The tensor's data must be a read-only mapping of the file from offset on
     GGML_BACKEND_API bool ggml_moe_disk_add(ggml_moe_disk_t disk, int layer, const struct ggml_tensor * tensor, const char * path, size_t offset);
     //Reads these experts early, as the layer of the tensor with this data may be about to need them. A wrong guess only costs a read
     GGML_BACKEND_API void ggml_moe_disk_guess(const void * data, const int32_t * experts, int64_t n);
-    //The same for a layer further on: nothing is read before the next product has said what it needs
-    GGML_BACKEND_API void ggml_moe_disk_guess_next(const void * data, const int32_t * experts, int64_t n);
-    //Copies the experts whose used is not 0 to where a whole tensor of them goes, straight from the file unless they are held. False when they are not read from the file
+    //For batches that another device works on: copies the experts whose used is not 0 into a whole tensor of them at to.
+    //False when they are not read from the file. Reads the next layer's while the device works, so call it for the layers in turn
     GGML_BACKEND_API bool ggml_moe_disk_copy(const void * data, const uint8_t * used, void * to);
     GGML_BACKEND_API void ggml_moe_disk_get_stats(ggml_moe_disk_t disk, struct ggml_moe_disk_stats * stats);
 

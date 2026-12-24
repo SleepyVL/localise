@@ -14,6 +14,53 @@ enum UpdateTest
         return ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollers(in: $0) }
     }
 
+    //A real download from the pretend GitHub. It is not a disk image, so the last step has to refuse it
+    private static func install(_ window: NSWindow, _ state: AppState) async
+    {
+        state.fetchedVersion = nil
+        guard var news = state.updateNews, let address = ProcessInfo.processInfo.environment["LOCALISE_RELEASES"], let link = URL(string: address + "image") else { return check(false, "LOCALISE_RELEASES is set") }
+        check(!state.canUpdate(to: news), "a copy without a Developer ID only offers the download")
+        AppState.updateRules = UpdateRules.team("ABCDE12345")
+        defer { AppState.updateRules = nil }
+        check(state.canUpdate(to: news), "a copy with one offers to update")
+        state.objectWillChange.send()
+        await WindowTest.pause(0.5)
+        WindowTest.shot(window, "updates-8-offered")
+
+        news.file?.url = link
+        state.startUpdate(news)
+        _ = await SelfTest.wait(5) { if case .downloading(let done) = state.updateStage { return done > 0.2 } else { return false } }
+        WindowTest.shot(window, "updates-9-downloading")
+        check(state.updateStageWords?.hasPrefix("Downloading") == true, "the box shows how far the download is (\(state.updateStageWords ?? "gone"))")
+        state.stopUpdate()
+        await WindowTest.pause(0.3)
+        check(state.updateStage == nil && state.updateNews != nil, "Stop goes back to the offer")
+
+        state.startUpdate(news)
+        _ = await SelfTest.wait(10) { state.updateStage == .ready }
+        check(state.updateStage == .ready, "it is ready to restart, and does not do so by itself")
+        await WindowTest.pause(0.5)
+        WindowTest.shot(window, "updates-10-ready")
+        state.updateStage = .waiting("the reply has finished")
+        await WindowTest.pause(0.5)
+        WindowTest.shot(window, "updates-11-waiting")
+        state.stopUpdate()
+        check(state.updateStage == .ready, "Do not restart keeps the download")
+
+        state.restartIntoUpdate(news)
+        check(state.updateStage == .preparing, "Restart now checks it first")
+        _ = await SelfTest.wait(20) { state.updateStage?.underWay == false }
+        await WindowTest.pause(0.5)
+        WindowTest.shot(window, "updates-12-failed")
+        check(state.updateStageWords?.contains("not signed by the maker") == true, "a download that is not ours is refused (\(state.updateStageWords ?? "gone"))")
+        check(!FileManager.default.fileExists(atPath: UpdateInstall.work.appendingPathComponent("\(AppInfo.name)-99.0.dmg").path), "and thrown away")
+        state.togglePanel(.sidebar)
+        await WindowTest.pause(0.6)
+        WindowTest.shot(window, "updates-13-failed-no-sidebar")
+        state.togglePanel(.sidebar)
+        state.updateStage = nil
+    }
+
     static func run(_ window: NSWindow, _ state: AppState) async
     {
         state.settings.lastVersion = ""
@@ -44,6 +91,8 @@ enum UpdateTest
         state.fetchedVersion = state.updateNews?.version
         await WindowTest.pause(0.5)
         WindowTest.shot(window, "updates-5-downloaded")
+
+        await install(window, state)
 
         let look = (NSApp.appearance, state.settings.forceDark)
         state.settings.forceDark = false

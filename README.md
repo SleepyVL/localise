@@ -153,8 +153,15 @@ each one is the right file.
 `Tools/makedmg.sh` packs an app built with `--all-macs` as a disk image to share, and `Tools/releasenotes.sh`
 prints the text for its release page from `CHANGES.md`, which is also where the app gets what it says after an update.
 
-The build makes one app for both Apple silicon and Intel. It is signed ad hoc, which is enough to run it on your
-own Macs. If it reaches another Mac by AirDrop or a browser, the first opening goes as in "Get it".
+The build makes one app for both Apple silicon and Intel. Without an Apple developer account it is signed ad hoc, which is
+enough to run it on your own Macs. If it reaches another Mac by AirDrop or a browser, the first opening goes as in "Get it".
+
+If the keychain has a Developer ID, the build signs with it. `LOCALISE_SIGNER` names another one, and `LOCALISE_SIGNER=-`
+goes back to ad hoc, which `--native` always does unless you name one. The app then has the hardened runtime and needs none
+of its exceptions. `Tools/notarise.sh` sends the app and its disk image to Apple to be checked and makes the file to share.
+
+A copy signed with a Developer ID can also update itself when you press **Update**. It only takes a version that is newer,
+signed by the same developer and checked by Apple, and it keeps the old one until the new one has started.
 
 `--native` compiles for one processor type with optimising off. It is for trying a change, not for sharing, and
 it is never installed.
@@ -322,6 +329,7 @@ Localise goes online only for these:
   ask about a model file you added yourself.
 - **GitHub** (github.com), when it opens and once a day, to see if there is a newer version. Nothing about you or your
   chats is sent, though GitHub sees your internet address as any website does. The switch is in Settings, under About.
+  A new version is only downloaded when you ask for it.
 - **Tools you add.** A tool gets what the model sends it, and one that uses the internet can pass that on. What
   a tool does is up to whoever made it.
 

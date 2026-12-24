@@ -29,6 +29,7 @@ struct AppRelease: Equatable
     var version: AppVersion
     var notes: String
     var download: URL
+    var file: ReleaseFile? //Nil when GitHub does not give its size and sum
 }
 
 enum ReleaseFeed
@@ -68,9 +69,17 @@ enum ReleaseFeed
         guard let fields = value.objectValue, fields["draft"]?.boolValue != true, fields["prerelease"]?.boolValue != true,
               let version = fields["tag_name"]?.stringValue.flatMap(AppVersion.init),
               let page = fields["html_url"]?.stringValue.flatMap(ourLink) else { return nil }
-        let image = (fields["assets"]?.arrayValue ?? []).lazy.compactMap { $0.objectValue?["browser_download_url"]?.stringValue }
-            .filter { $0.lowercased().hasSuffix(".dmg") }.compactMap(ourLink).first
-        return AppRelease(version: version, notes: String(ReleaseNotes.changes(in: fields["body"]?.stringValue ?? "").prefix(MOST_NOTES)), download: image ?? page)
+        let image = (fields["assets"]?.arrayValue ?? []).lazy.compactMap(\.objectValue)
+            .compactMap { asset in asset["browser_download_url"]?.stringValue.flatMap { $0.lowercased().hasSuffix(".dmg") ? ourLink($0) : nil }.map { (asset, $0) } }.first
+        return AppRelease(version: version, notes: String(ReleaseNotes.changes(in: fields["body"]?.stringValue ?? "").prefix(MOST_NOTES)),
+                          download: image?.1 ?? page, file: image.flatMap { file($0.0, at: $0.1) })
+    }
+
+    private static func file(_ asset: [String: JSONValue], at link: URL) -> ReleaseFile?
+    {
+        guard let bytes = asset["size"]?.intValue, bytes > 0, let digest = asset["digest"]?.stringValue?.lowercased(), digest.hasPrefix("sha256:") else { return nil }
+        let sum = String(digest.dropFirst(7))
+        return sum.count == 64 && sum.allSatisfy { $0.isASCII && $0.isHexDigit } ? ReleaseFile(url: link, bytes: Int64(bytes), sha256: sum) : nil
     }
 
     //A button opens this link, so it has to be a page or file of ours
@@ -146,6 +155,7 @@ struct UpdateNews: Equatable, Identifiable
     var version: AppVersion
     var download: URL? //Nil when this is the version that is running
     var parts: [Part]
+    var file: ReleaseFile?
 
     struct Part: Equatable
     {
@@ -163,7 +173,7 @@ struct UpdateNews: Equatable, Identifiable
     {
         let newer = releases.filter { $0.version > current }.sorted { $0.version > $1.version }
         guard let newest = newer.first else { return nil }
-        return UpdateNews(version: newest.version, download: newest.download, parts: newer.map { Part(version: $0.version, notes: $0.notes) })
+        return UpdateNews(version: newest.version, download: newest.download, parts: newer.map { Part(version: $0.version, notes: $0.notes) }, file: newest.file)
     }
 
     //Before is nil when the last version did not keep a note of itself
