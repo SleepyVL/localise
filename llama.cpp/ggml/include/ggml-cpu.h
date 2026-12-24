@@ -157,6 +157,9 @@ extern "C" {
     GGML_BACKEND_API ggml_moe_disk_t ggml_moe_disk_new(size_t budget);
     GGML_BACKEND_API void ggml_moe_disk_free(ggml_moe_disk_t disk);
 
+    //The file as it is in memory: once a part of it cannot be read, every graph fails instead of the program
+    GGML_BACKEND_API void ggml_moe_disk_guard(ggml_moe_disk_t disk, const void * data, size_t size);
+
     //The tensor's data must be a read-only mapping of the file from offset on
     GGML_BACKEND_API bool ggml_moe_disk_add(ggml_moe_disk_t disk, int layer, const struct ggml_tensor * tensor, const char * path, size_t offset);
     //Reads these experts early, as the layer of the tensor with this data may be about to need them. A wrong guess only costs a read

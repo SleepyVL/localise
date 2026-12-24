@@ -1403,7 +1403,15 @@ private:
                     return false;
                 }
 
-                if (ctx_dft == nullptr) {
+                // the draft layers in the model's own file only make it faster, so it does without them
+                if (ctx_dft == nullptr && !has_draft) {
+                    SRV_WRN("%s", "no drafting, the model runs in the ordinary way\n");
+                    auto & types = params_base.speculative.types;
+                    types.erase(std::remove(types.begin(), types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_MTP), types.end());
+                    if (types.empty()) {
+                        types.push_back(COMMON_SPECULATIVE_TYPE_NONE);
+                    }
+                } else if (ctx_dft == nullptr) {
                     SRV_ERR("%s", "failed to create MTP context\n");
                     return false;
                 }
