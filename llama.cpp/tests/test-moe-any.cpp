@@ -790,8 +790,9 @@ int main(int argc, char ** argv)
     const bool keep = !folder.empty();
     if (!keep)
     {
-        char made[] = "/tmp/test-moe-any-XXXXXX";
-        folder = mkdtemp(made);
+        const char * place = getenv("TMPDIR");
+        folder = std::string(place ? place : "/tmp") + "/test-moe-any-XXXXXX";
+        mkdtemp(&folder[0]);
     }
     llama_backend_init();
     llama_log_set(keep_log, nullptr);
