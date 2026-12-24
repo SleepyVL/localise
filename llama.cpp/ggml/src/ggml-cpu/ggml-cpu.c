@@ -17,6 +17,7 @@
 #include "tiled/tiled.h"
 #include "moe-disk.h"
 #include "file-guard.h"
+#include "sums.h"
 
 #if defined(_MSC_VER) || defined(__MINGW32__)
 #include <malloc.h> // using malloc.h with MSC/MINGW
@@ -1210,6 +1211,25 @@ static inline void ggml_deinterleave_f32(
 #define GGML_SGEMM_ROWS 2
 #endif
 
+// takes the next rows of a product: many at first, few at the end, as the slow cores of an Apple chip would keep the rest waiting
+// false when there are none left
+static bool ggml_take_rows(atomic_int * next, int64_t n_rows, size_t row_size, int nth, int64_t * start, int64_t * end) {
+    const int64_t least = 1 + 8192/(int64_t) row_size;
+    int first = atomic_load_explicit(next, memory_order_relaxed);
+    int64_t n;
+    do {
+        n = n_rows - first;
+        if (n <= 0) {
+            return false;
+        }
+        n = MIN(n, MAX(least, n/(3*nth)));
+    } while (!atomic_compare_exchange_weak_explicit(next, &first, first + (int) n, memory_order_relaxed, memory_order_relaxed));
+
+    *start = first;
+    *end   = first + n;
+    return true;
+}
+
 static void ggml_compute_forward_mul_mat_one_chunk(
     const struct ggml_compute_params * params,
     struct ggml_tensor * dst,
@@ -1547,9 +1567,11 @@ UseGgmlGemm1:;
     #endif
     }
 
+    const bool take_rows = ne1*ne2*ne3 <= 16 && ne0 >= nth && ne0 < INT32_MAX && vec_dot_num_rows == 1 && ggml_sums_on(GGML_SUMS_SPLIT);
+
     if (ith == 0) {
         // Every thread starts at ith, so the first unprocessed chunk is nth.  This save a bit of coordination right at the start.
-        atomic_store_explicit(&params->threadpool->current_chunk, nth, memory_order_relaxed);
+        atomic_store_explicit(&params->threadpool->current_chunk, take_rows ? 0 : nth, memory_order_relaxed);
     }
 
     ggml_barrier(params->threadpool);
@@ -1584,6 +1606,27 @@ UseGgmlGemm2:;
 
     // This is the size of the rest of the dimensions of the result
     const int64_t nr1 = ne1 * ne2 * ne3;
+
+    if (take_rows) {
+        int64_t start, end;
+        const bool together = src0->type == GGML_TYPE_Q8_0 && dst->type == GGML_TYPE_F32 && nr1 > 1 && nr1 == ne1 && ne00 % 64 == 0 &&
+            (src1->type != vec_dot_type || ggml_is_contiguous(src1)) && ggml_sums_on(GGML_SUMS_PAIR);
+        while (ggml_take_rows(&params->threadpool->current_chunk, nr0, nb01, nth, &start, &end)) {
+#if GGML_SUMS
+            if (together) {
+                const char * values = src1->type == vec_dot_type ? src1->data : params->wdata;
+                for (int64_t ir0 = start; ir0 < end; ir0++) {
+                    ggml_sums_q8_0(ne00, (const char *) src0->data + ir0*nb01, values, ggml_row_size(vec_dot_type, ne10), nr1, (float *) dst->data + ir0, nb1/sizeof(float));
+                }
+                continue;
+            }
+#endif
+            GGML_UNUSED(together);
+            ggml_compute_forward_mul_mat_one_chunk(params, dst, src0->type, 1, start, end, 0, nr1);
+        }
+        ggml_compute_forward_mul_mat_scale(params, dst);
+        return;
+    }
 
     // Now select a reasonable chunk size.
     int chunk_size = 16;
@@ -1918,10 +1961,12 @@ static void ggml_compute_forward_mul_mat_id(
         }
     }
 
+    const bool take_rows = ids->ne[1] <= 16 && ne01 >= nth && ggml_sums_on(GGML_SUMS_SPLIT);
+
     // reset current_chunk
     for (int cur_a = ith; cur_a < n_as; cur_a += nth) {
         atomic_int * current_chunk_ctr = (atomic_int *)(atomic_current_chunk + cur_a);
-        *current_chunk_ctr = nth;
+        *current_chunk_ctr = take_rows ? 0 : nth;
     }
 
     ggml_barrier(params->threadpool);
@@ -1953,6 +1998,18 @@ static void ggml_compute_forward_mul_mat_id(
 
         const int64_t nr0 = ne01;
         const int64_t nr1 = cne1;
+
+        if (take_rows) {
+            int64_t start, end;
+            while (ggml_take_rows((atomic_int *)(atomic_current_chunk + cur_a), nr0, nb01, nth, &start, &end)) {
+                ggml_compute_forward_mul_mat_id_one_chunk(
+                    dst, src0, src1, ids, cur_a,
+                    start, end, 0, nr1,
+                    src0_cur, matrix_rows, row_size, src1_cont, wdata
+                );
+            }
+            continue;
+        }
 
         int chunk_size = 16;
         if (nr0 == 1 || nr1 == 1) {
@@ -3337,6 +3394,115 @@ struct ggml_cplan ggml_graph_plan(
 // Returns the number of nodes skipped by fusion (>=1), or 0 if no fusion was applied.
 static bool ggml_cpu_disable_fusion = false;  // initialized once in ggml_cpu_init(), read-only afterwards
 
+static bool ggml_apart(const void * a, size_t size_a, const void * b, size_t size_b) {
+    return (const char *) a + size_a <= (const char *) b || (const char *) b + size_b <= (const char *) a;
+}
+
+//A new recurrent state that is only copied back to where it is kept can be left there straight away. Gives the nodes to skip
+static int ggml_cpu_state_in_place(const struct ggml_cgraph * cgraph, int node_n, const struct ggml_compute_params * params) {
+    struct ggml_tensor * node = cgraph->nodes[node_n];
+    if ((node->flags & GGML_TENSOR_FLAG_OUTPUT) || !ggml_gated_delta_net_by_rows(node)) {
+        return 0;
+    }
+    const size_t out_size   = ggml_nelements(node->src[2])*sizeof(float);
+    const size_t state_size = ggml_nelements(node->src[5])*sizeof(float);
+
+    int copy_n = node_n + 1;
+    while (copy_n < cgraph->n_nodes && ggml_op_is_empty(cgraph->nodes[copy_n]->op)) {
+        copy_n++;
+    }
+    if (copy_n == cgraph->n_nodes) {
+        return 0;
+    }
+    struct ggml_tensor * copy = cgraph->nodes[copy_n];
+    const struct ggml_tensor * state = copy->src[0];
+    if (copy->op != GGML_OP_CPY || !(copy->flags & GGML_TENSOR_FLAG_COMPUTE) || copy->type != GGML_TYPE_F32 || !ggml_is_contiguous(copy) ||
+            state->view_src != node || state->type != GGML_TYPE_F32 || !ggml_is_contiguous(state) || (state->flags & GGML_TENSOR_FLAG_OUTPUT) ||
+            state->data != (char *) node->data + out_size || ggml_nbytes(state) != state_size || ggml_nbytes(copy) != state_size) {
+        return 0;
+    }
+
+    //Nobody else may want the state, and the only other view is of the output
+    int n_other = ggml_node_get_use_count(cgraph, node_n) - 1;
+    bool found = false;
+    for (int i = node_n + 1; i < cgraph->n_nodes && i < node_n + 128 && (n_other > 0 || !found); i++) {
+        const struct ggml_tensor * view = cgraph->nodes[i];
+        if (view == state) {
+            found = view->src[0] == node && ggml_node_get_use_count(cgraph, i) == 1;
+            if (!found) {
+                return 0;
+            }
+        } else if (view->src[0] == node) {
+            if (view->op != GGML_OP_VIEW || (char *) view->data + ggml_nbytes(view) > (char *) node->data + out_size) {
+                return 0;
+            }
+            n_other--;
+        }
+    }
+    if (n_other != 0 || !found) {
+        return 0;
+    }
+    for (int i = 0; i < GGML_MAX_SRC; i++) {
+        const struct ggml_tensor * src = node->src[i];
+        if (src && !ggml_apart(src->data, ggml_nbytes(src), copy->data, state_size) && !(i == 5 && src->data == copy->data)) {
+            return 0;
+        }
+    }
+
+    ggml_compute_forward_gated_delta_net_to(params, node, (float *) copy->data);
+    return copy_n - node_n;
+}
+
+//Whether one thread is as quick with it as all of them, counting the wait for each other
+static bool ggml_cpu_alone(const struct ggml_tensor * node) {
+    if (ggml_is_empty(node)) {
+        return true;
+    }
+    size_t most = 16384;
+    switch (node->op) {
+        case GGML_OP_ADD:
+        case GGML_OP_SUB:
+        case GGML_OP_MUL:
+        case GGML_OP_DIV:
+        case GGML_OP_SCALE:
+        case GGML_OP_CPY:
+        case GGML_OP_CONT:
+        case GGML_OP_REPEAT:
+        case GGML_OP_CONCAT:
+        case GGML_OP_FILL:
+        case GGML_OP_GET_ROWS:
+        case GGML_OP_SET_ROWS:
+        case GGML_OP_CLAMP:
+            break;
+        case GGML_OP_ROPE:
+        case GGML_OP_SUM_ROWS:
+        case GGML_OP_ARGSORT:
+        case GGML_OP_SOFT_MAX:
+            most = 4096;
+            break;
+        case GGML_OP_UNARY:
+            most = 1024;
+            break;
+        case GGML_OP_CUSTOM: {
+            struct ggml_custom_op_params p;
+            memcpy(&p, node->op_params, sizeof(p));
+            return p.n_tasks == 1;
+        }
+        default:
+            return false;
+    }
+    if (ggml_nbytes(node) > most) {
+        return false;
+    }
+    //Something large can go into a small sum
+    for (int i = 0; i < GGML_MAX_SRC && node->src[i]; i++) {
+        if (node->op != GGML_OP_GET_ROWS && node->op != GGML_OP_SET_ROWS && ggml_nelements(node->src[i]) > 4096) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static int ggml_cpu_try_fuse_ops(
         const struct ggml_cgraph * cgraph,
         const int node_n,
@@ -3348,6 +3514,10 @@ static int ggml_cpu_try_fuse_ops(
     }
 
     struct ggml_tensor * node = cgraph->nodes[node_n];
+
+    if (node->op == GGML_OP_GATED_DELTA_NET) {
+        return ggml_cpu_state_in_place(cgraph, node_n, params);
+    }
 
     if (node->op == GGML_OP_RMS_NORM) {
         // RMS_NORM + MUL fusion
@@ -3399,6 +3569,8 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
     GGML_PRINT_DEBUG("thread #%d compute-start cplan %p last-graph %d\n", state->ith, (const void *)cplan, state->last_graph);
 #endif
 
+    const bool sums_alone = params.nth > 1 && !cplan->use_ref && ggml_sums_on(GGML_SUMS_ALONE);
+
     for (int node_n = 0; node_n < cgraph->n_nodes && atomic_load_explicit(&tp->abort, memory_order_relaxed) != node_n; node_n++) {
         struct ggml_tensor * node = cgraph->nodes[node_n];
 
@@ -3408,6 +3580,34 @@ static thread_ret_t ggml_graph_compute_thread(void * data) {
         }
 
         if ((node->flags & GGML_TENSOR_FLAG_COMPUTE) == 0) {
+            continue;
+        }
+
+        //One thread goes through all the small steps in a row while the others wait for it once
+        if (sums_alone && ggml_cpu_alone(node)) {
+            struct ggml_compute_params one = params;
+            one.nth = 1;
+            for (;;) {
+                if (state->ith == 0) {
+                    ggml_compute_forward(&one, node);
+                }
+                int next = node_n + 1;
+                while (next < cgraph->n_nodes && (ggml_op_is_empty(cgraph->nodes[next]->op) || !(cgraph->nodes[next]->flags & GGML_TENSOR_FLAG_COMPUTE))) {
+                    next++;
+                }
+                if (next == cgraph->n_nodes || !ggml_cpu_alone(cgraph->nodes[next])) {
+                    break;
+                }
+                node_n = next;
+                node   = cgraph->nodes[next];
+            }
+            if (state->ith == 0 && cplan->abort_callback && cplan->abort_callback(cplan->abort_callback_data)) {
+                atomic_store_explicit(&tp->abort, node_n + 1, memory_order_relaxed);
+                tp->ec = GGML_STATUS_ABORTED;
+            }
+            if (node_n + 1 < cgraph->n_nodes) {
+                ggml_barrier(state->threadpool);
+            }
             continue;
         }
 

@@ -1046,6 +1046,9 @@ struct common_init_result {
 
     std::vector<llama_adapter_lora_ptr> & lora();
 
+    //Lets another context, that never works at the same time, use the same threads. It must be freed first
+    void share_threads(llama_context * other);
+
 private:
     struct impl;
     std::unique_ptr<impl> pimpl;
@@ -1086,6 +1089,7 @@ struct common_threadpools {
     common_threadpools & operator=(const common_threadpools &) = delete;
 
     void init(llama_context * ctx, const common_params & params);
+    void share(llama_context * other) const;
 
 private:
     ggml_threadpool * threadpool       = nullptr;
