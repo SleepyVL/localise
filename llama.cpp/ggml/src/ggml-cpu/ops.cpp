@@ -6,6 +6,7 @@
 #include "binary-ops.h"
 #include "simd-gemm.h"
 #include "ggml.h"
+#include "sums.h"
 #include "unary-ops.h"
 #include "vec.h"
 
@@ -11767,6 +11768,36 @@ static void ggml_compute_forward_dsv4_hc_pre_t(
     const int64_t ir0 = dr * ith;
     const int64_t ir1 = MIN(ir0 + dr, nr);
 
+    //The same sums, a piece of each stream at a time
+    if constexpr (std::is_same_v<T, float>) {
+        if (gated && nbx0 == sizeof(float) && nbw0 == sizeof(float) && nbd0 == sizeof(float) && ggml_sums_on(GGML_SUMS_MIX)) {
+            const int64_t N_PIECE = 256;
+            for (int64_t ir = ir0; ir < ir1; ) {
+                const int64_t i0 = ir % n_embd;
+                const int64_t it = ir / n_embd;
+                const int64_t n  = MIN(N_PIECE, MIN(ir1 - ir, n_embd - i0));
+                float sum[N_PIECE] = {};
+                for (int64_t ih = 0; ih < hc; ++ih) {
+                    const float * xs = (const float *) ((const char *) x->data       + ih*nbx1 + it*nbx2) + i0;
+                    const float * gs = (const float *) ((const char *) weights->data + ih*nbw1 + it*nbw2) + i0;
+                    float w[N_PIECE];
+                    for (int64_t i = 0; i < n; ++i) {
+                        w[i] = 1.0f / (1.0f + expf(-gs[i]));
+                    }
+                    for (int64_t i = 0; i < n; ++i) {
+                        sum[i] += xs[i] * w[i];
+                    }
+                }
+                float * ds = (float *) ((char *) dst->data + it*nbd1) + i0;
+                for (int64_t i = 0; i < n; ++i) {
+                    ds[i] = scale * sum[i];
+                }
+                ir += n;
+            }
+            return;
+        }
+    }
+
     for (int64_t ir = ir0; ir < ir1; ++ir) {
         const int64_t i0 = ir % n_embd;
         const int64_t it = ir / n_embd;
@@ -11862,6 +11893,29 @@ static void ggml_compute_forward_dsv4_hc_post_t(
     const int64_t dr  = (nr + nth - 1) / nth;
     const int64_t ir0 = dr * ith;
     const int64_t ir1 = MIN(ir0 + dr, nr);
+
+    //The same sums, a stream at a time
+    if constexpr (std::is_same_v<T, float>) {
+        if (!comb && nbx0 == sizeof(float) && nbr0 == sizeof(float) && nbd0 == sizeof(float) && ggml_sums_on(GGML_SUMS_MIX)) {
+            for (int64_t ir = ir0; ir < ir1; ) {
+                const int64_t i0   = ir % n_embd;
+                const int64_t idst = (ir / n_embd) % hc;
+                const int64_t it   = ir / (n_embd * hc);
+                const int64_t n    = MIN(ir1 - ir, n_embd - i0);
+                const float   pv   = *(const float *) ((const char *) post->data + idst*nbp0 + it*nbp1);
+                const float * xs = (const float *) ((const char *) x->data        + it*nbx1) + i0;
+                const float * rs = (const float *) ((const char *) residual->data + idst*nbr1 + it*nbr2) + i0;
+                float       * ds = (float *) ((char *) dst->data + idst*nbd1 + it*nbd2) + i0;
+                for (int64_t i = 0; i < n; ++i) {
+                    float sum = xs[i] * pv;
+                    sum += rs[i];
+                    ds[i] = sum;
+                }
+                ir += n;
+            }
+            return;
+        }
+    }
 
     for (int64_t ir = ir0; ir < ir1; ++ir) {
         const int64_t i0     = ir % n_embd;
