@@ -129,7 +129,7 @@ way of running the same file, with the experts on the processor:
 - **Small made-up models of 79 kinds**, among them those of Llama, Qwen, DeepSeek, GLM, Gemma, gpt-oss, Granite and MiniMax.
   The odds of every next word were the same to the last bit. This shows that the sums are right, and says nothing about speed.
 - **Five real models**: Granite 4 H Tiny, LFM2.5 8B A1B, gpt-oss 20B, Gemma 4 26B A4B and GLM-4.7 Flash. They gave the same
-  odds too.
+  odds too, at all 48 places compared for each.
 
 Real models of the other kinds have not been tried. For a kind whose speed was never measured, the app shows an estimate until
 the model has replied on your Mac.
